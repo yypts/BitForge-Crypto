@@ -1,0 +1,200 @@
+# BitForge Crypto 工作流：使用“数组取值 / 数组写入”节点配合循环，逐字节交换高低半字节（逆推）
+#
+# 不使用 S 盒，也不使用固定掩码；任意长度的密文都能自动处理。
+#
+# 原理：
+#   对每个字节 i 做一次“单字节循环左移 4 位”（1 字节容器内 ROL 4 等价于交换高低半字节）。
+#   循环体子工作流「交换当前字节半字节并递减 bits」：
+#     1. 用调试打印节点把本轮字节数组原样透传并分发给“数组取值”和“数组写入”；
+#     2. 变量读取（局部）取循环索引 i → 同时作为“数组取值”和“数组写入”的索引；
+#     3. 数组取值.element → 单字节循环左移 ROL 4 → 数组写入.value；
+#     4. 数组写入.out 作为本轮结果返回，反馈为下一轮输入；
+#     5. 全局 bits 自减 1，供 While bits > 0 判断结束。
+#   循环次数由密文长度动态决定：
+#     位统计(totalBits) → bits = totalBits → bits = bits ÷ 8 = 字节数 N
+#     → While bits > 0 恰好执行 N 轮，每轮处理一个字节。
+#
+# 示例密文 66 C6 16 76 B7 16 26 36 D7（9 字节）还原后应为：flag{abc}
+
+app: BitForge Crypto
+version: 1
+exportedAt: "2026-12-29T00:00:00.000Z"
+
+variables: []
+
+subflows:
+  - id: sf-swap-byte-and-dec
+    name: 交换当前字节半字节并递减 bits
+    description: 取得当前字节数组第 i 个字节，单字节循环左移 4 位（交换高低半字节）后写回第 i 个字节，并把全局 bits 自减 1。
+    inputs:
+      - id: in
+        label: 当前字节数组
+        type: bytes
+        internalNodeId: passthrough
+        internalHandle: in
+    outputs:
+      - id: out
+        label: 交换后的字节数组
+        type: bytes
+        internalNodeId: arraySet
+        internalHandle: out
+    nodes:
+      - id: passthrough
+        typeId: debug-print
+        label: 透传当前字节数组
+        position: { x: 60, y: 60 }
+        params:
+          label: 循环体当前字节数组
+          detail: false
+      - id: getIndex
+        typeId: var-get
+        label: 读取循环索引 i
+        position: { x: 60, y: 300 }
+        params:
+          name: i
+          scope: local
+          defaultType: number
+          defaultValue: ""
+      - id: arrayGet
+        typeId: array-get
+        label: 取第 i 个字节
+        position: { x: 420, y: 60 }
+        params:
+          indexDefault: 0
+      - id: nibbleRol
+        typeId: bit-rol
+        label: 单字节循环左移 4 位（交换高低半字节）
+        position: { x: 780, y: 60 }
+        params:
+          amount: 4
+      - id: arraySet
+        typeId: array-set
+        label: 把交换结果写回第 i 个字节
+        position: { x: 1140, y: 60 }
+        params:
+          indexDefault: 0
+          valueType: number
+          writeValue: "0"
+      - id: decBits
+        typeId: var-op
+        label: 全局 bits 自减 1
+        position: { x: 420, y: 460 }
+        params:
+          name: bits
+          scope: global
+          op: dec
+          operandType: number
+          operand: "1"
+    edges:
+      - id: se1
+        source: passthrough
+        sourceHandle: out
+        target: arrayGet
+        targetHandle: array
+      - id: se2
+        source: passthrough
+        sourceHandle: out
+        target: arraySet
+        targetHandle: array
+      - id: se3
+        source: getIndex
+        sourceHandle: value
+        target: arrayGet
+        targetHandle: index
+      - id: se4
+        source: getIndex
+        sourceHandle: value
+        target: arraySet
+        targetHandle: index
+      - id: se5
+        source: arrayGet
+        sourceHandle: element
+        target: nibbleRol
+        targetHandle: data
+      - id: se6
+        source: nibbleRol
+        sourceHandle: out
+        target: arraySet
+        targetHandle: value
+
+nodes:
+  - id: cipher-input
+    typeId: text-input
+    label: 密文输入（任意长度）
+    position: { x: 60, y: 160 }
+    params:
+      mode: hex
+      value: "66 C6 16 76 B7 16 26 36 D7"
+
+  - id: stats
+    typeId: bit-stats
+    label: 位统计（取 totalBits）
+    position: { x: 440, y: 500 }
+    params: {}
+
+  - id: setBits
+    typeId: var-set
+    label: bits = 总位数 totalBits
+    position: { x: 780, y: 480 }
+    params:
+      name: bits
+      scope: global
+      varType: number
+      value: "0"
+
+  - id: divBits
+    typeId: var-op
+    label: bits = bits ÷ 8（字节数 N，变量依赖保证先除后循环）
+    position: { x: 780, y: 660 }
+    params:
+      name: bits
+      scope: global
+      op: div
+      operandType: number
+      operand: "8"
+
+  - id: loop
+    typeId: loop
+    label: While bits > 0：逐字节交换高低半字节
+    position: { x: 1180, y: 160 }
+    params:
+      loopType: while
+      whileSubject: variable
+      whileVariable: bits
+      whileOperator: gt
+      whileTarget: "0"
+      maxIterations: 100000
+      bodySource: subflow
+      bodySubflow: sf-swap-byte-and-dec
+      feedback: true
+      outputMode: last
+      initial: ""
+      logIterations: true
+
+  - id: plaintext-output
+    typeId: output-display
+    label: 还原结果（应为 flag{abc}）
+    position: { x: 1580, y: 160 }
+    params: {}
+
+edges:
+  - id: e1
+    source: cipher-input
+    sourceHandle: out
+    target: stats
+    targetHandle: data
+  - id: e2
+    source: stats
+    sourceHandle: totalBits
+    target: setBits
+    targetHandle: value
+  - id: e3
+    source: cipher-input
+    sourceHandle: out
+    target: loop
+    targetHandle: in
+  - id: e4
+    source: loop
+    sourceHandle: result
+    target: plaintext-output
+    targetHandle: in

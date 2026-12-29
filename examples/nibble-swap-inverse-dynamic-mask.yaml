@@ -1,0 +1,266 @@
+# BitForge Crypto 工作流：不使用 S 盒、掩码随密文长度自动生成的高低半字节交换（逆推）
+#
+# 目标：out[i] = ((x[i] & 0x0F) << 4) | ((x[i] & 0xF0) >>> 4)，对任意长度字节数组自动生效。
+#
+# 关键点：掩码长度不再写死，而是由密文长度动态生成：
+#   1. 位统计节点取出总位数 totalBits；
+#   2. 变量设置 bits = totalBits，变量运算 bits = bits ÷ 8，得到字节数 N；
+#   3. While 循环（条件 bits > 0）每轮调用子工作流「追加 0F 并递减 bits」：
+#        子工作流把“当前掩码”追加 1 个 0x0F 字节后作为本轮结果反馈为下一轮输入，
+#        同时把全局变量 bits 自减 1；
+#      循环 N 轮后得到长度恰好为 N 的掩码 0F 0F … 0F；
+#   4. 掩码按位取反得到 F0 F0 … F0；
+#   5. 密文分别 AND 两个掩码后左移 / 右移 4 位，再按位或合并。
+#
+# 因为掩码按密文字节数生成，换成任意长度的密文都不需要修改任何参数。
+# 示例密文 66 C6 16 76 B7 16 26 36 D7（9 字节）还原后应为：flag{abc}
+
+app: BitForge Crypto
+version: 1
+exportedAt: "2026-12-29T00:00:00.000Z"
+
+variables: []
+
+subflows:
+  - id: sf-append-0f-and-dec
+    name: 追加 0F 并递减 bits
+    description: 把当前掩码追加一个 0x0F 字节（作为循环反馈输入返回），并把全局变量 bits 自减 1，供 While 循环生成等长掩码。
+    inputs:
+      - id: in
+        label: 当前掩码
+        type: bytes
+        internalNodeId: saveMask
+        internalHandle: value
+    outputs:
+      - id: out
+        label: 追加后的掩码
+        type: bytes
+        internalNodeId: append
+        internalHandle: value
+    nodes:
+      - id: saveMask
+        typeId: var-set
+        label: 暂存当前掩码到局部变量 maskBuf
+        position: { x: 60, y: 60 }
+        params:
+          name: maskBuf
+          scope: local
+          varType: bytes
+          value: ""
+      - id: const0f
+        typeId: text-input
+        label: 常量 0x0F
+        position: { x: 60, y: 340 }
+        params:
+          mode: hex
+          value: "0F"
+      - id: append
+        typeId: var-concat
+        label: 追加 0x0F 字节
+        position: { x: 440, y: 140 }
+        params:
+          name: maskBuf
+          scope: local
+          operandType: bytes
+          operand: "0F"
+      - id: decBits
+        typeId: var-op
+        label: 全局 bits 自减 1
+        position: { x: 440, y: 440 }
+        params:
+          name: bits
+          scope: global
+          op: dec
+          operandType: number
+          operand: "1"
+    edges:
+      - id: se1
+        source: const0f
+        sourceHandle: out
+        target: append
+        targetHandle: operand
+
+nodes:
+  - id: cipher-input
+    typeId: text-input
+    label: 密文输入（任意长度）
+    position: { x: 40, y: 140 }
+    params:
+      mode: hex
+      value: "66 C6 16 76 B7 16 26 36 D7"
+
+  # ---------- 动态生成等长掩码 ----------
+  - id: stats
+    typeId: bit-stats
+    label: 位统计（取 totalBits）
+    position: { x: 400, y: 560 }
+    params: {}
+
+  - id: setBits
+    typeId: var-set
+    label: bits = 总位数 totalBits
+    position: { x: 740, y: 540 }
+    params:
+      name: bits
+      scope: global
+      varType: number
+      value: "0"
+
+  - id: divBits
+    typeId: var-op
+    label: bits = bits ÷ 8（得到字节数 N，变量依赖使其在 setBits 之后执行）
+    position: { x: 740, y: 720 }
+    params:
+      name: bits
+      scope: global
+      op: div
+      operandType: number
+      operand: "8"
+
+  - id: empty-mask
+    typeId: text-input
+    label: 空字节（循环初始掩码）
+    position: { x: 60, y: 880 }
+    params:
+      mode: hex
+      value: ""
+
+  - id: loop
+    typeId: loop
+    label: While bits > 0：逐字节生成掩码 0F…
+    position: { x: 740, y: 900 }
+    params:
+      loopType: while
+      whileSubject: variable
+      whileVariable: bits
+      whileOperator: gt
+      whileTarget: "0"
+      maxIterations: 100000
+      bodySource: subflow
+      bodySubflow: sf-append-0f-and-dec
+      feedback: true
+      outputMode: last
+      initial: ""
+      logIterations: false
+
+  - id: maskHigh
+    typeId: bit-not
+    label: 掩码取反 → F0…
+    position: { x: 1100, y: 1010 }
+    params: {}
+
+  # ---------- 用等长掩码交换高低半字节 ----------
+  - id: lowPart
+    typeId: bit-mask
+    label: 密文 AND 0F…（取低半字节）
+    position: { x: 1440, y: 40 }
+    params:
+      mode: "and"
+      maskHex: "0F"
+
+  - id: highPart
+    typeId: bit-mask
+    label: 密文 AND F0…（取高半字节）
+    position: { x: 1440, y: 330 }
+    params:
+      mode: "and"
+      maskHex: "F0"
+
+  - id: lowShift
+    typeId: bit-shl
+    label: 低半字节左移 4 位 → 高半字节
+    position: { x: 1780, y: 40 }
+    params:
+      amount: 4
+
+  - id: highShift
+    typeId: bit-lsr
+    label: 高半字节右移 4 位 → 低半字节
+    position: { x: 1780, y: 330 }
+    params:
+      amount: 4
+
+  - id: combine
+    typeId: bit-or
+    label: 合并高低半字节
+    position: { x: 2120, y: 190 }
+    params: {}
+
+  - id: plaintext-output
+    typeId: output-display
+    label: 还原结果（应为 flag{abc}）
+    position: { x: 2460, y: 190 }
+    params: {}
+
+edges:
+  # 密文 → 位统计 → 变量 bits
+  - id: e1
+    source: cipher-input
+    sourceHandle: out
+    target: stats
+    targetHandle: data
+  - id: e2
+    source: stats
+    sourceHandle: totalBits
+    target: setBits
+    targetHandle: value
+  # 循环：初始空字节输入；每轮由子工作流追加 0F 并递减全局 bits
+  - id: e3
+    source: empty-mask
+    sourceHandle: out
+    target: loop
+    targetHandle: in
+  # 掩码取反得到高半字节掩码
+  - id: e4
+    source: loop
+    sourceHandle: result
+    target: maskHigh
+    targetHandle: data
+  # 低半字节支路
+  - id: e5
+    source: cipher-input
+    sourceHandle: out
+    target: lowPart
+    targetHandle: data
+  - id: e6
+    source: loop
+    sourceHandle: result
+    target: lowPart
+    targetHandle: mask
+  - id: e7
+    source: lowPart
+    sourceHandle: out
+    target: lowShift
+    targetHandle: data
+  # 高半字节支路
+  - id: e8
+    source: cipher-input
+    sourceHandle: out
+    target: highPart
+    targetHandle: data
+  - id: e9
+    source: maskHigh
+    sourceHandle: out
+    target: highPart
+    targetHandle: mask
+  - id: e10
+    source: highPart
+    sourceHandle: out
+    target: highShift
+    targetHandle: data
+  # 合并并输出
+  - id: e11
+    source: lowShift
+    sourceHandle: out
+    target: combine
+    targetHandle: a
+  - id: e12
+    source: highShift
+    sourceHandle: out
+    target: combine
+    targetHandle: b
+  - id: e13
+    source: combine
+    sourceHandle: out
+    target: plaintext-output
+    targetHandle: in

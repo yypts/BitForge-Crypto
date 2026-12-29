@@ -1,0 +1,227 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --background: 222 47% 5.5%;
+  --foreground: 213 31% 91%;
+  --card: 222 40% 9%;
+  --card-foreground: 213 31% 91%;
+  --popover: 222 42% 10%;
+  --popover-foreground: 213 31% 91%;
+  --primary: 190 92% 50%;
+  --primary-foreground: 222 47% 8%;
+  --secondary: 217 33% 15%;
+  --secondary-foreground: 213 31% 91%;
+  --muted: 217 33% 13%;
+  --muted-foreground: 215 20% 62%;
+  --accent: 217 33% 17%;
+  --accent-foreground: 210 40% 96%;
+  --destructive: 350 84% 60%;
+  --destructive-foreground: 210 40% 98%;
+  --border: 217 33% 17%;
+  --input: 217 33% 20%;
+  --ring: 190 92% 50%;
+  --radius: 0.75rem;
+}
+
+* {
+  border-color: hsl(var(--border));
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: rgba(34, 211, 238, 0.3);
+  color: #fff;
+}
+
+/* ---------- 滚动条 ---------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.38);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* ---------- 应用背景 ---------- */
+.app-bg {
+  background:
+    radial-gradient(1100px 520px at 18% -10%, rgba(34, 211, 238, 0.08), transparent 60%),
+    radial-gradient(900px 500px at 95% 5%, rgba(129, 140, 248, 0.08), transparent 60%),
+    hsl(var(--background));
+}
+
+.canvas-bg {
+  background:
+    radial-gradient(700px 500px at 50% 0%, rgba(56, 189, 248, 0.055), transparent 70%),
+    linear-gradient(180deg, rgba(9, 14, 26, 0.5), rgba(6, 10, 20, 0.15));
+}
+
+/* ---------- React Flow 定制 ---------- */
+.react-flow {
+  background: transparent;
+}
+.react-flow__node {
+  font-family: inherit;
+  font-size: inherit;
+}
+.react-flow__node-forge {
+  width: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+.react-flow__node:focus,
+.react-flow__node:focus-visible {
+  outline: none;
+}
+.react-flow__handle {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 2px solid #0a1120;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.react-flow__handle:hover {
+  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.22), 0 0 12px rgba(34, 211, 238, 0.45);
+}
+.react-flow__edge-path {
+  transition: stroke 0.15s ease;
+}
+.react-flow__selection {
+  background: rgba(34, 211, 238, 0.07);
+  border: 1px dashed rgba(34, 211, 238, 0.65);
+  border-radius: 6px;
+}
+.react-flow__controls {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.react-flow__controls-button {
+  background: rgba(13, 21, 38, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  color: #94a3b8;
+  fill: currentColor;
+  width: 28px;
+  height: 28px;
+}
+.react-flow__controls-button:hover {
+  background: rgba(30, 41, 59, 0.98);
+  color: #e2e8f0;
+}
+.react-flow__controls-button svg {
+  fill: currentColor;
+  max-width: 13px;
+  max-height: 13px;
+}
+.react-flow__minimap {
+  background: rgba(8, 13, 25, 0.88) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.react-flow__attribution {
+  background: rgba(8, 13, 25, 0.72);
+  color: #64748b;
+  font-size: 9px;
+  padding: 2px 6px;
+  border-top-left-radius: 6px;
+}
+.react-flow__attribution a {
+  color: #64748b;
+}
+.react-flow__connectionline path {
+  filter: drop-shadow(0 0 4px currentColor);
+}
+
+/* ---------- 节点卡片 ---------- */
+.forge-node {
+  font-family: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  box-shadow:
+    0 14px 34px -14px rgba(0, 0, 0, 0.75),
+    0 0 0 1px rgba(255, 255, 255, 0.02);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.forge-node:hover {
+  box-shadow:
+    0 18px 40px -14px rgba(0, 0, 0, 0.8),
+    0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+.forge-node.is-selected {
+  box-shadow:
+    0 0 0 1px rgba(34, 211, 238, 0.55),
+    0 0 32px -8px rgba(34, 211, 238, 0.35),
+    0 18px 40px -14px rgba(0, 0, 0, 0.85);
+}
+
+/* ---------- 小工具 ---------- */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.mono {
+  font-family: 'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Consolas, 'Noto Sans Mono CJK SC', monospace;
+  font-variant-ligatures: none;
+}
+.text-shadow-none {
+  text-shadow: none;
+}
+details > summary {
+  list-style: none;
+}
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+.animate-shimmer {
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}

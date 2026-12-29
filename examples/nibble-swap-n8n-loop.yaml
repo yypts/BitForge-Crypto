@@ -1,0 +1,76 @@
+# BitForge Crypto 工作流：n8n 风格主画布循环（Loop Over Items）逐字节交换高低半字节（逆推）
+#
+# 循环体节点直接摆在主画布上，不封装子工作流：
+#   密文输入 → 循环批次（遍历数组元素）──循环输出──► 单字节循环左移 ROL 4 ──┐
+#                    ▲                                                   │
+#                    └──────────────── 回环输入（循环体末尾接回）◄─────────┘
+#   循环批次 ──完成输出（字节拼接）──► 输出显示
+#
+# 每轮：循环批次从输入字节数组中取 1 个字节（1 字节字节数组）作为“循环输出”送入 ROL 4，
+# ROL 4 在单字节容器内等价于交换高低半字节；结果沿“回环输入”返回循环批次。
+# 全部元素处理完后，按“字节拼接”把所有回环结果拼成一个字节数组，从“完成输出”送往输出显示。
+# 迭代次数 = 密文字节数，自动适配任意长度，无需 S 盒、无需掩码、无需修改参数。
+#
+# 示例密文 66 C6 16 76 B7 16 26 36 D7（9 字节）还原后应为：flag{abc}
+
+app: BitForge Crypto
+version: 1
+exportedAt: "2026-12-29T00:00:00.000Z"
+
+variables: []
+subflows: []
+
+nodes:
+  - id: cipher-input
+    typeId: text-input
+    label: 密文输入（任意长度）
+    position: { x: 40, y: 160 }
+    params:
+      mode: hex
+      value: "66 C6 16 76 B7 16 26 36 D7"
+
+  - id: loop
+    typeId: loop-batch
+    label: 循环批次：逐字节交换高低半字节
+    position: { x: 380, y: 80 }
+    params:
+      loopMode: items
+      maxIterations: 100000
+      feedback: true
+      doneMode: concat
+      logIterations: true
+
+  - id: nibbleRol
+    typeId: bit-rol
+    label: 单字节循环左移 4 位（交换高低半字节）
+    position: { x: 800, y: 160 }
+    params:
+      amount: 4
+
+  - id: plaintext-output
+    typeId: output-display
+    label: 还原结果（应为 flag{abc}）
+    position: { x: 1140, y: 160 }
+    params: {}
+
+edges:
+  - id: e1
+    source: cipher-input
+    sourceHandle: out
+    target: loop
+    targetHandle: in
+  - id: e2
+    source: loop
+    sourceHandle: loop
+    target: nibbleRol
+    targetHandle: data
+  - id: e3
+    source: nibbleRol
+    sourceHandle: out
+    target: loop
+    targetHandle: loop
+  - id: e4
+    source: loop
+    sourceHandle: done
+    target: plaintext-output
+    targetHandle: in

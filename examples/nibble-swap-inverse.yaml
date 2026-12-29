@@ -1,0 +1,65 @@
+# BitForge Crypto 工作流：高低半字节交换逆推（自反变换）
+# 原程序逻辑：对字符串每个字节执行 c = (c >> 4) | (c << 4)
+# 该变换连续执行两次即可还原，因此用同一张“半字节交换 S 盒”再做一次替换就是逆推。
+# 示例密文 66 C6 16 76 B7 16 26 36 D7 还原后应为：flag{abc}
+
+app: BitForge Crypto
+version: 1
+exportedAt: "2026-12-29T00:00:00.000Z"
+
+variables: []
+subflows: []
+
+nodes:
+  - id: cipher-input
+    typeId: text-input
+    label: 密文输入（半字节交换）
+    position: { x: 80, y: 140 }
+    params:
+      mode: hex
+      value: "66 C6 16 76 B7 16 26 36 D7"
+
+  - id: nibble-sbox
+    typeId: sbox
+    label: 半字节交换 S 盒（逆推）
+    position: { x: 460, y: 100 }
+    params:
+      # 256 字节 S 盒：下标 x = 高半字节 H + 低半字节 L，表中值 S[x] = LH
+      # 例如 S[0xAB] = 0xBA；该 S 盒为双射，且逆 S 盒与自身相同
+      sboxInput: |-
+        00102030405060708090A0B0C0D0E0F0
+        01112131415161718191A1B1C1D1E1F1
+        02122232425262728292A2B2C2D2E2F2
+        03132333435363738393A3B3C3D3E3F3
+        04142434445464748494A4B4C4D4E4F4
+        05152535455565758595A5B5C5D5E5F5
+        06162636465666768696A6B6C6D6E6F6
+        07172737475767778797A7B7C7D7E7F7
+        08182838485868788898A8B8C8D8E8F8
+        09192939495969798999A9B9C9D9E9F9
+        0A1A2A3A4A5A6A7A8A9AAABACADAEAFA
+        0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFB
+        0C1C2C3C4C5C6C7C8C9CACBCCCDCECFC
+        0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFD
+        0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFE
+        0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFFF
+      direction: forward
+      rounds: 1
+
+  - id: plaintext-output
+    typeId: output-display
+    label: 还原结果
+    position: { x: 900, y: 140 }
+    params: {}
+
+edges:
+  - id: e1
+    source: cipher-input
+    sourceHandle: out
+    target: nibble-sbox
+    targetHandle: data
+  - id: e2
+    source: nibble-sbox
+    sourceHandle: out
+    target: plaintext-output
+    targetHandle: in

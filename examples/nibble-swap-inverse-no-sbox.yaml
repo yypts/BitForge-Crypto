@@ -1,0 +1,104 @@
+# BitForge Crypto 工作流：不使用 S 盒，用位掩码 + 移位 + 按位或实现逐字节高低半字节交换（逆推）
+# 原理：对每个字节分别处理
+#   低半字节：out_low  = (x AND 0x0F) << 4
+#   高半字节：out_high = (x AND 0xF0) >>> 4
+#   结果：    out      = out_low OR out_high
+# 因为先掩码把每个字节的高/低半字节隔离开，再整体移位时不会跨字节进位，等价于逐字节交换高低半字节。
+# 示例密文 66 C6 16 76 B7 16 26 36 D7（9 字节）还原后应为：flag{abc}
+# 注意：两个“位掩码应用”节点的掩码长度必须与输入数据的字节数一致（这里是 9 字节）；
+#       若替换为其他长度的密文，请同步增减掩码中 0F / F0 的个数。
+
+app: BitForge Crypto
+version: 1
+exportedAt: "2026-12-29T00:00:00.000Z"
+
+variables: []
+subflows: []
+
+nodes:
+  - id: cipher-input
+    typeId: text-input
+    label: 密文输入（9 字节）
+    position: { x: 80, y: 140 }
+    params:
+      mode: hex
+      value: "66 C6 16 76 B7 16 26 36 D7"
+
+  - id: low-part
+    typeId: bit-mask
+    label: 取低半字节（AND 0F…）
+    position: { x: 440, y: 20 }
+    params:
+      mode: "and"
+      maskHex: "0F 0F 0F 0F 0F 0F 0F 0F 0F"
+
+  - id: low-shift
+    typeId: bit-shl
+    label: 低半字节左移 4 位 → 高半字节
+    position: { x: 800, y: 20 }
+    params:
+      amount: 4
+
+  - id: high-part
+    typeId: bit-mask
+    label: 取高半字节（AND F0…）
+    position: { x: 440, y: 300 }
+    params:
+      mode: "and"
+      maskHex: "F0 F0 F0 F0 F0 F0 F0 F0 F0"
+
+  - id: high-shift
+    typeId: bit-lsr
+    label: 高半字节右移 4 位 → 低半字节
+    position: { x: 800, y: 300 }
+    params:
+      amount: 4
+
+  - id: combine
+    typeId: bit-or
+    label: 合并高低半字节
+    position: { x: 1160, y: 160 }
+    params: {}
+
+  - id: plaintext-output
+    typeId: output-display
+    label: 还原结果（应为 flag{abc}）
+    position: { x: 1500, y: 160 }
+    params: {}
+
+edges:
+  - id: e1
+    source: cipher-input
+    sourceHandle: out
+    target: low-part
+    targetHandle: data
+  - id: e2
+    source: cipher-input
+    sourceHandle: out
+    target: high-part
+    targetHandle: data
+  - id: e3
+    source: low-part
+    sourceHandle: out
+    target: low-shift
+    targetHandle: data
+  - id: e4
+    source: high-part
+    sourceHandle: out
+    target: high-shift
+    targetHandle: data
+  - id: e5
+    source: low-shift
+    sourceHandle: out
+    target: combine
+    targetHandle: a
+  - id: e6
+    source: high-shift
+    sourceHandle: out
+    target: combine
+    targetHandle: b
+  - id: e7
+    source: combine
+    sourceHandle: out
+    target: plaintext-output
+    targetHandle: in
