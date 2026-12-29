@@ -29,6 +29,17 @@ npm test           # 运行 Vitest 单元测试（13 个文件、136 个用例�
 
 > AES / SHA / HMAC / PBKDF2 使用浏览器 WebCrypto，请通过 `http://127.0.0.1:5173`、`localhost` 或 HTTPS 访问。项目不需要任何后端服务。
 
+### 部署到 GitHub Pages
+
+项目已内置 GitHub Actions 工作流 `.github/workflows/deploy.yml`，且 `vite.config.ts` 使用相对 `base: './'`，可直接部署到 `https://<用户名>.github.io/<仓库名>/`（本项目为 `https://yypts.github.io/BitForge-Crypto/`，GitHub Pages 提供 HTTPS，满足 WebCrypto 要求）。
+
+1. 把代码推送到 GitHub 仓库的 `main` 分支。
+2. 首次部署前，在仓库页面进入 **Settings → Pages → Build and deployment**，将 **Source** 设为 **GitHub Actions**。
+3. 之后每次推送到 `main` 会自动执行测试、构建并发布；也可在 **Actions → Deploy to GitHub Pages → Run workflow** 手动触发。
+4. 等待工作流完成后访问 `https://<用户名>.github.io/<仓库名>/`。
+
+本地验证构建产物：`npm run build && npm run preview`。
+
 ---
 
 ## 界面导览
