@@ -18,7 +18,7 @@ import {
 import type { NodeDefinition, RunContext } from './types';
 import { fieldString, requireInt, selectOptions } from './types';
 import type { Params, PortDef } from '../types';
-import { UserError, bytesToHex, hexToBytes } from '../lib/bytes';
+import { UserError, bytesToBigInt, bytesToHex, hexToBytes } from '../lib/bytes';
 import {
   applyBitMask,
   bitShiftArithmeticRight,
@@ -58,13 +58,13 @@ function parseSegmentsSpec(spec: string): BitSegment[] {
 }
 
 function concatInputs(params: Params): PortDef[] {
-  const countRaw = Number(fieldString(params, 'count', '2'));
-  const count = Math.min(4, Math.max(2, Number.isFinite(countRaw) ? Math.trunc(countRaw) : 2));
-  const names = ['A', 'B', 'C', 'D'];
-  return Array.from({ length: count }, (_, i) => {
-    const suffix = i === 0 ? '（最高位）' : i === count - 1 ? '（最低位）' : '';
-    return { id: `s${i + 1}`, label: `段 ${names[i]}${suffix}`, type: 'bytes' as const };
-  });
+  const raw = Number(fieldString(params, 'count', '2'));
+  const count = Math.min(32, Math.max(2, Number.isFinite(raw) ? Math.trunc(raw) : 2));
+  return Array.from({ length: count }, (_, i) => ({
+    id: `s${i + 1}`,
+    label: `段 ${i + 1}`,
+    type: 'bytes' as const,
+  }));
 }
 
 export const bitNodes: NodeDefinition[] = [
@@ -77,7 +77,7 @@ export const bitNodes: NodeDefinition[] = [
     icon: ArrowLeft,
     inputs: [DATA_IN],
     outputs: BYTE_OUT,
-    fields: [{ key: 'amount', label: '左移位数 k', kind: 'number', min: 0, hint: '超过数据总位宽时结果全为 0。' }],
+    fields: [{ key: 'amount', label: '左移位数 k', kind: 'number', min: 0, connectable: true, hint: '超过数据总位宽时结果全为 0。' }],
     defaultParams: { amount: 4 },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
@@ -95,7 +95,7 @@ export const bitNodes: NodeDefinition[] = [
     icon: ArrowRight,
     inputs: [DATA_IN],
     outputs: BYTE_OUT,
-    fields: [{ key: 'amount', label: '右移位数 k', kind: 'number', min: 0 }],
+    fields: [{ key: 'amount', label: '右移位数 k', kind: 'number', min: 0, connectable: true }],
     defaultParams: { amount: 4 },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
@@ -113,7 +113,7 @@ export const bitNodes: NodeDefinition[] = [
     icon: ArrowRight,
     inputs: [DATA_IN],
     outputs: BYTE_OUT,
-    fields: [{ key: 'amount', label: '右移位数 k', kind: 'number', min: 0, hint: '最高字节的最高位为符号位：1 表示负数，右移高位补 1。' }],
+    fields: [{ key: 'amount', label: '右移位数 k', kind: 'number', min: 0, connectable: true, hint: '最高字节的最高位为符号位：1 表示负数，右移高位补 1。' }],
     defaultParams: { amount: 4 },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
@@ -126,12 +126,12 @@ export const bitNodes: NodeDefinition[] = [
     type: 'bit-rol',
     title: '循环左移 ROL',
     category: 'bit',
-    description: '在输入的总位宽内循环左移 k 位：移出的高位回卷到低位。mov 次数自动对总位宽取模。',
+    description: '在输入的总位宽内循环左移 k 位：移出的高位回卷到低位。移动次数自动对总位宽取模。',
     tags: ['位移', '循环左移', 'rol', 'rotate'],
     icon: RotateCcw,
     inputs: [DATA_IN],
     outputs: BYTE_OUT,
-    fields: [{ key: 'amount', label: '循环左移位数 k', kind: 'number', min: 0, hint: '按输入总位宽取模，例如 0x12 循环左移 1 位 → 0x24。' }],
+    fields: [{ key: 'amount', label: '循环左移位数 k', kind: 'number', min: 0, connectable: true, hint: '按输入总位宽取模，例如 0x12 循环左移 1 位 → 0x24。' }],
     defaultParams: { amount: 1 },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
@@ -149,7 +149,7 @@ export const bitNodes: NodeDefinition[] = [
     icon: RotateCw,
     inputs: [DATA_IN],
     outputs: BYTE_OUT,
-    fields: [{ key: 'amount', label: '循环右移位数 k', kind: 'number', min: 0 }],
+    fields: [{ key: 'amount', label: '循环右移位数 k', kind: 'number', min: 0, connectable: true }],
     defaultParams: { amount: 1 },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
@@ -267,13 +267,14 @@ export const bitNodes: NodeDefinition[] = [
     inputs: concatInputs,
     outputs: BYTE_OUT,
     fields: [
-      { key: 'count', label: '拼接段数', kind: 'select', options: selectOptions([['2', '2 段'], ['3', '3 段'], ['4', '4 段']]) },
+      { key: 'count', label: '拼接段数（2–32）', kind: 'number', min: 2, max: 32, step: 1 },
       {
         key: 'widths',
         label: '各段位宽（逗号分隔，0=自动）',
         kind: 'text',
         placeholder: '例如：4, 8, 0',
-        hint: '按输入顺序逐个对应。0 表示使用该输入的完整位宽（字节数×8）；指定宽度小于输入时截取低位，大于输入时左侧补 0。',
+        connectable: true,
+        hint: '按输入顺序逐个对应。0 表示使用该输入的完整位宽（字节数×8）；指定宽度小于输入时截取低位，大于输入时高位补 0；总位宽不足整字节时高位左侧补 0。',
       },
     ],
     defaultParams: { count: '2', widths: '0, 0' },
@@ -325,17 +326,29 @@ export const bitNodes: NodeDefinition[] = [
     fields: [
       { key: 'from', label: '当前字节序', kind: 'select', options: selectOptions([['big', '大端 Big-endian'], ['little', '小端 Little-endian']]) },
       { key: 'to', label: '目标字节序', kind: 'select', options: selectOptions([['big', '大端 Big-endian'], ['little', '小端 Little-endian']]) },
+      {
+        key: 'wordSize',
+        label: '反转粒度（字长）',
+        kind: 'select',
+        options: selectOptions([
+          ['0', '整体逆序'],
+          ['2', '每 2 字节 (16-bit Word)'],
+          ['4', '每 4 字节 (32-bit DWord)'],
+          ['8', '每 8 字节 (64-bit QWord)'],
+        ]),
+      },
     ],
-    defaultParams: { from: 'big', to: 'little' },
+    defaultParams: { from: 'big', to: 'little', wordSize: '0' },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
       const from = fieldString(ctx.params, 'from', 'big');
       const to = fieldString(ctx.params, 'to', 'little');
+      const wordSize = Number(fieldString(ctx.params, 'wordSize', '0')) || 0;
       if (from === to) {
         ctx.log('当前字节序与目标字节序相同，数据保持不变');
         return { outputs: { out: bytesValue(data.slice(), { note: '字节序相同，未做转换' }) }, notes: ['字节序相同，未做转换'] };
       }
-      const res = swapEndian(data);
+      const res = swapEndian(data, wordSize);
       const note = `${from === 'big' ? '大端' : '小端'} → ${to === 'big' ? '大端' : '小端'}：${data.length} 字节逆序`;
       ctx.log(`${note} → ${bytesToHex(res.bytes, true, ' ')}`);
       return { outputs: { out: bytesValue(res.bytes, res.meta) }, notes: [note] };
@@ -482,6 +495,7 @@ export const bitNodes: NodeDefinition[] = [
     fields: [
       {
         key: 'segments',
+        connectable: true,
         label: '提取段列表（起始位:长度）',
         kind: 'text',
         mono: true,

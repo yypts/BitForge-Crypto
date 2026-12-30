@@ -129,7 +129,7 @@ export const teaFamilyNode: NodeDefinition = {
   type: 'tea-family',
   title: '自定义 TEA 家族',
   category: 'custom',
-  description: '纯 JavaScript 实现的 TEA / XTEA / XXTEA，支持 128 位密钥、可配置轮数与 Delta、加解密方向、PKCS#7 填充与逐轮日志。',
+  description: '纯 JavaScript 实现的 TEA / XTEA / XXTEA（默认 32 位大端字序，可切换小端以匹配 x86/ARM 内存布局），支持 128 位密钥、可配置轮数与 Delta、加解密方向、PKCS#7 填充与逐轮日志。',
   tags: ['tea', 'xtea', 'xxtea', '分组密码', 'ecb', '自定义', 'ctf', '加密', '解密'],
   icon: LockKeyhole,
   width: 320,
@@ -149,9 +149,10 @@ export const teaFamilyNode: NodeDefinition = {
     },
     { key: 'direction', label: '操作方向', kind: 'select', options: selectOptions([['encrypt', '加密'], ['decrypt', '解密']]) },
     { key: 'keyEncoding', label: '密钥编码', kind: 'select', options: KEY_ENCODING_FIELD_OPTIONS },
-    { key: 'key', label: '密钥（128 位 / 16 字节）', kind: 'text', mono: true, hint: '解码后必须恰好为 16 字节；长度不符会报错。' },
-    { key: 'rounds', label: '轮数', kind: 'number', min: 1, max: 100000, hint: '默认 32 轮；XXTEA 同样使用此项作为循环轮数（标准建议值为 6 + 52/n）。' },
-    { key: 'delta', label: 'Delta 值（32 位）', kind: 'text', mono: true, placeholder: '0x9E3779B9', hint: '支持十进制或 0x 十六进制，按 32 位无符号整数回绕。' },
+    { key: 'key', label: '密钥（128 位 / 16 字节）', kind: 'text', mono: true, connectable: true, hint: '解码后必须恰好为 16 字节；长度不符会报错。' },
+    { key: 'rounds', label: '轮数', kind: 'number', min: 1, max: 100000, connectable: true, hint: '默认 32 轮；XXTEA 同样使用此项作为循环轮数（标准建议值为 6 + 52/n）。' },
+    { key: 'delta', label: 'Delta 值（32 位）', kind: 'text', mono: true, connectable: true, placeholder: '0x9E3779B9', hint: '支持十进制或 0x 十六进制，按 32 位无符号整数回绕。' },
+    { key: 'endian', label: '32 位字字节序', kind: 'select', options: selectOptions([['big', '大端 Big-endian（默认）'], ['little', '小端 Little-endian（x86/ARM 常见）']]) },
     { key: 'padding', label: 'PKCS#7 填充（8 字节块）', kind: 'toggle', hint: '开启后可处理任意长度明文；关闭时数据长度必须为 8 字节的整数倍（XXTEA 至少 8 字节）。' },
     { key: 'logRounds', label: '在日志中输出每轮中间结果', kind: 'toggle', hint: '开启后会逐轮记录中间状态（最多 160 条，超出部分省略）。' },
   ],
@@ -162,6 +163,7 @@ export const teaFamilyNode: NodeDefinition = {
     key: '000102030405060708090A0B0C0D0E0F',
     rounds: 32,
     delta: '0x9E3779B9',
+    endian: 'big',
     padding: true,
     logRounds: false,
   },
@@ -169,8 +171,11 @@ export const teaFamilyNode: NodeDefinition = {
     const data = getBytesInput(ctx.inputs, 'data');
     const mode = fieldString(ctx.params, 'mode', 'TEA') as TeaMode;
     if (!['TEA', 'XTEA', 'XXTEA'].includes(mode)) throw new UserError(`未知的 TEA 模式：${mode}`);
-    const encrypt = fieldString(ctx.params, 'direction', 'encrypt') !== 'decrypt';
-    const key = decodeKeyMaterial(fieldString(ctx.params, 'key', ''), fieldString(ctx.params, 'keyEncoding', 'hex'), 'TEA 密钥');
+    const dirRaw = fieldString(ctx.params, 'direction', 'encrypt');
+    if (dirRaw !== 'encrypt' && dirRaw !== 'decrypt') throw new UserError(`不支持的 TEA 操作方向：“${dirRaw}”`);
+    const encrypt = dirRaw === 'encrypt';
+    const key = ctx.inputs['param:key']?.kind === 'bytes' ? ctx.inputs['param:key'].bytes : decodeKeyMaterial(fieldString(ctx.params, 'key', ''), fieldString(ctx.params, 'keyEncoding', 'hex'), 'TEA 密钥');
+    const endian = fieldString(ctx.params, 'endian', 'big') === 'little' ? 'little' : 'big';
     if (key.length !== 16) throw new UserError(`TEA 家族密钥必须为 128 位（16 字节），当前解码得到 ${key.length} 字节`);
     const rounds = requireInt(ctx.params, 'rounds', '轮数');
     const delta = parseDelta(fieldString(ctx.params, 'delta', '0x9E3779B9'));
@@ -185,6 +190,7 @@ export const teaFamilyNode: NodeDefinition = {
       key,
       rounds,
       delta,
+      endian,
       padding,
       onRound: logRounds
         ? (round, blockIndex, blocks, state) => {

@@ -63,7 +63,7 @@ describe('节点注册表', () => {
     const all = getAllNodeDefs();
     const types = all.map((d) => d.type);
     expect(new Set(types).size).toBe(types.length);
-    expect(all.length).toBe(69);
+    expect(all.length).toBe(77);
     for (const required of [
       'text-input', 'output-display', 'bit-view',
       'bit-shl', 'bit-lsr', 'bit-asr', 'bit-rol', 'bit-ror', 'bit-and', 'bit-or', 'bit-xor', 'bit-not', 'bit-extract', 'bit-concat', 'bit-reverse', 'bit-endian', 'bit-mask', 'bit-field', 'bit-stats', 'bit-find', 'multi-extract',

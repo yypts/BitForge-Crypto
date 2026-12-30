@@ -222,6 +222,11 @@ export const varOpNode: NodeDefinition = {
     const name = requireVarName(ctx.params);
     const scope = parseScope(ctx.params);
     const op = fieldString(ctx.params, 'op', 'inc');
+    if (scope === 'local' && !ctx.vars.hasOwn(name, 'local') && ctx.vars.hasOwn(name, 'global')) {
+      throw new UserError(
+        `局部变量 “${name}” 未在局部作用域初始化，但存在同名全局变量；若要修改全局变量请将作用域改为“全局”，或先用「变量设置（局部）」初始化`,
+      );
+    }
     const previous = ctx.vars.get(name, scope);
     if (previous === undefined) {
       throw new UserError(`变量 “${name}” 未定义，无法进行运算（请先使用“变量设置”初始化该变量）`);
@@ -351,7 +356,7 @@ export const varCompareNode: NodeDefinition = {
     { key: 'operandType', label: '比较对象类型（未连接输入时）', kind: 'select', options: TYPE_OPTIONS },
     { key: 'operand', label: '比较对象默认值', kind: 'text', mono: true, placeholder: '例如：5 或 true' },
   ],
-  defaultParams: { name: 'counter', scope: 'local', operator: 'lt', operandType: 'number', operand: '5' },
+  defaultParams: { name: 'counter', scope: 'global', operator: 'lt', operandType: 'number', operand: '5' },
   varReads: (p) => [fieldString(p, 'name', '').trim()].filter(Boolean),
   run(ctx: RunContext) {
     const name = requireVarName(ctx.params);
@@ -396,7 +401,9 @@ export const varCompareNode: NodeDefinition = {
 /* 循环节点                                                             */
 /* ------------------------------------------------------------------ */
 
-export const loopNode: NodeDefinition = {
+export const MAX_LOOP_HISTORY = 500;
+
+const loopNode: NodeDefinition = {
   type: 'loop',
   title: '循环',
   category: 'flow',
@@ -485,9 +492,7 @@ export const loopNode: NodeDefinition = {
       if (!subflowId) throw new UserError('循环体来源选择了“子工作流”，但尚未选择循环体子工作流');
       subMeta = ctx.getSubflowDef(subflowId);
       if (!subMeta) throw new UserError(`找不到循环体子工作流（ID：${subflowId}），请先在“子工作流”面板中创建或选择`);
-      if (subMeta.inputs.length > 1) {
-        throw new UserError(`循环体子工作流「${subMeta.name}」定义了 ${subMeta.inputs.length} 个输入端口；作为循环体时最多只能有 1 个输入端口（用于接收本轮输入）`);
-      }
+      // 支持多输入子工作流：第 1 个端口为本轮迭代状态，其余端口从 in2/in3... 透传或自动注入 index/iteration
       if (subMeta.outputs.length < 1) {
         throw new UserError(`循环体子工作流「${subMeta.name}」至少需要定义 1 个输出端口（首个输出端口作为本轮迭代结果）`);
       }
@@ -495,10 +500,21 @@ export const loopNode: NodeDefinition = {
       throw new UserError(`未知的循环体来源：${bodySource}`);
     }
 
-    let initial: PortValue | undefined = ctx.inputs.in ?? parseInitialInput(fieldString(ctx.params, 'initial', '0'));
+    const initialType = fieldString(ctx.params, 'initialType', 'auto');
+    const initialRaw = fieldString(ctx.params, 'initial', '0');
+    let initial: PortValue | undefined = ctx.inputs.in;
+    if (initial === undefined) {
+      if (initialType === 'auto') {
+        initial = parseInitialInput(initialRaw);
+      } else if (initialRaw.trim() !== '' || initialType === 'string') {
+        initial = parseTypedValue(initialType as 'string' | 'number' | 'bytes' | 'boolean', initialRaw, '初始输入');
+      }
+    }
     let current: PortValue | undefined = initial;
     const results: PortValue[] = [];
     const history: string[] = [];
+    let historyTruncated = 0;
+    let lastExtras: PortValue[] = [];
     let iteration = 0;
     let protectedStop = false;
     const condDesc = loopType === 'while'
@@ -557,7 +573,21 @@ export const loopNode: NodeDefinition = {
       if (bodySource === 'subflow') {
         const meta = subMeta!;
         const subInputs: Record<string, PortValue | undefined> = {};
-        if (meta.inputs.length === 1) subInputs[meta.inputs[0].id] = current;
+        if (meta.inputs.length >= 1) subInputs[meta.inputs[0].id] = current;
+        for (let k = 1; k < meta.inputs.length; k++) {
+          const sp = meta.inputs[k];
+          const extraVal = ctx.inputs[`in${k + 1}`] ?? ctx.inputs[sp.id];
+          if (extraVal !== undefined) {
+            subInputs[sp.id] = extraVal;
+          } else {
+            const nameLower = (sp.label || sp.id).trim().toLowerCase();
+            if (nameLower === 'i' || nameLower === 'index' || sp.id === 'index' || sp.id === 'i') {
+              subInputs[sp.id] = numberValue(BigInt(idx));
+            } else if (nameLower === 'iteration' || sp.id === 'iteration') {
+              subInputs[sp.id] = numberValue(BigInt(idx + 1));
+            }
+          }
+        }
         const locals: Record<string, PortValue> = {
           i: numberValue(BigInt(idx)),
           index: numberValue(BigInt(idx)),
@@ -575,6 +605,12 @@ export const loopNode: NodeDefinition = {
         }
         const firstOut = meta.outputs[0];
         iterationResult = r.outputs[firstOut.id];
+        if (meta.outputs.length > 1) {
+          lastExtras = meta.outputs
+            .slice(1)
+            .map((o) => r.outputs[o.id])
+            .filter((x): x is PortValue => x !== undefined);
+        }
       } else if (bodySource === 'increment') {
         if (current === undefined) throw new UserError('循环体“数值 +1”需要数值输入：请连接“循环输入”端口或设置“初始输入”');
         const next = valueToBigInt(current, '循环输入') + 1n;
@@ -585,7 +621,11 @@ export const loopNode: NodeDefinition = {
 
       inputDesc = current !== undefined ? formatValueShort(current, 8) : '(无)';
       outputDesc = iterationResult !== undefined ? formatValueShort(iterationResult, 12) : '(无输出)';
-      history.push(`第 ${idx + 1} 次迭代${loopType === 'for' ? ` / ${countFor}` : ''}：输入 ${inputDesc} → 输出 ${outputDesc}`);
+      if (history.length < MAX_LOOP_HISTORY) {
+        history.push(`第 ${idx + 1} 次迭代${loopType === 'for' ? ` / ${countFor}` : ''}：输入 ${inputDesc} → 输出 ${outputDesc}`);
+      } else {
+        historyTruncated++;
+      }
       if (iterationResult !== undefined) results.push(iterationResult);
       if (logIterations) {
         ctx.log(`第 ${idx + 1} 次迭代${loopType === 'for' ? ` / ${countFor}` : ''}：输入 ${inputDesc} → 输出 ${outputDesc}`);
@@ -611,11 +651,17 @@ export const loopNode: NodeDefinition = {
       ctx.log(history.slice(0, 16).join('\n') + (history.length > 16 ? `\n… 其余 ${history.length - 16} 条迭代历史已省略` : ''));
     }
     if (protectedStop) ctx.log(`保护提示：While 循环达到最大迭代上限 ${maxIter} 后停止，请检查条件变量是否在循环体内被正确修改。`);
+    const historyText =
+      historyTruncated > 0
+        ? [...history, `… 其余 ${historyTruncated} 条历史记录已截断（上限 ${MAX_LOOP_HISTORY} 条）`].join('\n')
+        : history.join('\n');
     return {
       outputs: {
         result: resultVal,
         iterations: numberValue(BigInt(iteration)),
-        history: stringValue(history.join('\n')),
+        index: numberValue(BigInt(Math.max(0, iteration - 1))),
+        extras: arrayValue(lastExtras),
+        history: stringValue(historyText),
       },
       notes: [summary],
     };

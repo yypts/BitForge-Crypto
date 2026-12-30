@@ -87,7 +87,8 @@ describe('短密钥爆破', () => {
     const plain = text('Short key brute force with xor succeeds, flag{short_key_brute}!');
     const cipher = plain.map((b, i) => b ^ [0xA5, 0x5A][i % 2]);
     const r = await runDirect('short-key-brute', { cipher: 'xor', xorMaxKeyLength: 2, maxResults: 5, timeoutMs: 5000 }, { data: bytesValue(cipher) });
-    expect(outStr(r.out.bestKey)).toContain('XOR 密钥 0xA55A（2 字节）');
+    expect(hex(outBytes(r.out.bestKey))).toBe('A55A');
+    expect(outStr(r.out.bestKeyText)).toContain('XOR 密钥 0xA55A（2 字节）');
     expect(hex(outBytes(r.out.best))).toBe(hex(plain));
     expect(outStr(r.out.stats)).toContain('停止原因：完成');
     expect(outStr(r.out.table)).toContain('评分');
@@ -101,7 +102,8 @@ describe('短密钥爆破', () => {
     const b = 13;
     const cipher = plain.map((x) => (a * x + b) & 0xff);
     const r = await runDirect('short-key-brute', { cipher: 'affine', maxResults: 5, timeoutMs: 5000 }, { data: bytesValue(cipher) });
-    expect(outStr(r.out.bestKey)).toContain('a=7, b=13');
+    expect(hex(outBytes(r.out.bestKey))).toBe('070D');
+    expect(outStr(r.out.bestKeyText)).toContain('a=7, b=13');
     expect(hex(outBytes(r.out.best))).toBe(hex(plain));
     expect(outStr(r.out.stats)).toContain('32,768');
   });
@@ -117,7 +119,8 @@ describe('短密钥爆破', () => {
       { cipher: 'tea', teaRounds: rounds, teaKeyPrefix: '0000000000000000000000000000', teaCounterBytes: '2', maxResults: 5, timeoutMs: 8000 },
       { data: bytesValue(cipher) },
     );
-    expect(outStr(r.out.bestKey)).toContain('计数器 0x1234');
+    expect(hex(outBytes(r.out.bestKey))).toMatch(/1234$/);
+    expect(outStr(r.out.bestKeyText)).toContain('计数器 0x1234');
     expect(hex(outBytes(r.out.best))).toBe(hex(plain));
     expect(r.logs.join('\n')).toContain('发现更优候选');
     expect(outStr(r.out.stats)).toContain('低轮 TEA');
@@ -282,7 +285,7 @@ describe('候选评分筛选、重复块检测与多组差分', () => {
     const res2 = await executeGraph(nodes2, edges);
     expect(res2.cancelled).toBe(false);
     expect(res2.runtime.brute.status).toBe('ok');
-    expect((res2.runtime.brute.outputs?.bestKey as any).text).toContain('0x4299');
+    expect((res2.runtime.brute.outputs?.bestKeyText as any).text).toContain('0x4299');
     expect(hex((res2.runtime.brute.outputs?.best as any).bytes)).toBe(hex(plain));
   }, 15000);
 });

@@ -60,7 +60,7 @@ export async function derivePbkdf2(
 /* AES-CBC / AES-ECB（基于 WebCrypto）                                  */
 /* ------------------------------------------------------------------ */
 
-export type AesMode = 'CBC' | 'ECB';
+export type AesMode = 'CBC' | 'ECB' | 'GCM';
 
 export function validateAesKey(key: Uint8Array): void {
   if (![16, 24, 32].includes(key.length)) {
@@ -68,7 +68,7 @@ export function validateAesKey(key: Uint8Array): void {
   }
 }
 
-function pkcs7Pad(data: Uint8Array, blockSize = 16): Uint8Array {
+export function pkcs7Pad(data: Uint8Array, blockSize = 16): Uint8Array {
   const padLen = blockSize - (data.length % blockSize);
   const out = new Uint8Array(data.length + padLen);
   out.set(data, 0);
@@ -76,7 +76,7 @@ function pkcs7Pad(data: Uint8Array, blockSize = 16): Uint8Array {
   return out;
 }
 
-function pkcs7Unpad(data: Uint8Array, blockSize = 16): Uint8Array {
+export function pkcs7Unpad(data: Uint8Array, blockSize = 16): Uint8Array {
   if (data.length === 0 || data.length % blockSize !== 0) {
     throw new UserError('解密失败：密文长度不是 16 字节的整数倍（或数据为空）');
   }
@@ -93,10 +93,23 @@ async function importAesKey(key: Uint8Array): Promise<CryptoKey> {
   return getSubtle().importKey('raw', toArrayBuffer(key), { name: 'AES-CBC' }, false, ['encrypt', 'decrypt']);
 }
 
+export function randomBytes(length: number): Uint8Array {
+  const buf = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(buf);
+  return buf;
+}
+
 export async function aesEncrypt(data: Uint8Array, key: Uint8Array, mode: AesMode, iv: Uint8Array): Promise<Uint8Array> {
   validateAesKey(key);
   const subtle = getSubtle();
   const cryptoKey = await importAesKey(key);
+  if (mode === 'GCM') {
+    if (!iv || iv.length !== 12) throw new UserError(`AES-GCM 的 IV / Nonce 必须为 12 字节（当前 ${iv ? iv.length : 0} 字节）`);
+    validateAesKey(key);
+    const gcmKey = await getSubtle().importKey('raw', toArrayBuffer(key), { name: 'AES-GCM' }, false, ['encrypt']);
+    const ct = await getSubtle().encrypt({ name: 'AES-GCM', iv: toArrayBuffer(iv) }, gcmKey, toArrayBuffer(data));
+    return new Uint8Array(ct);
+  }
   if (mode === 'CBC') {
     if (iv.length !== 16) throw new UserError(`AES-CBC 的 IV 必须为 16 字节（当前 ${iv.length} 字节）`);
     const res = await subtle.encrypt({ name: 'AES-CBC', iv: toArrayBuffer(iv) }, cryptoKey, toArrayBuffer(data));

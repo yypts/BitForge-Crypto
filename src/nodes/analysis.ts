@@ -107,6 +107,9 @@ export const analysisNodes: NodeDefinition[] = [
       const b = ctx.inputs.b;
       if (!a) throw new Error('缺少输入 A');
       if (!b) throw new Error('缺少输入 B');
+      if (a.kind === 'array' || b.kind === 'array') {
+        throw new Error('差分对比不支持直接比较数组（避免误把缩略文本当作字节）；请先用「数组取值」取出单个元素或用「类型转换」拼接为字节');
+      }
       const ab = valueToBytes(a);
       const bb = valueToBytes(b);
       const d = diffBytes(ab, bb);

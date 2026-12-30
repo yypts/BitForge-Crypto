@@ -47,9 +47,27 @@ export function formatByteCount(n: number): string {
 /* Hex                                                                 */
 /* ------------------------------------------------------------------ */
 
-/** 清理 Hex 文本：移除空白、常见分隔符以及 0x / \x 前缀，不合法时抛出中文错误 */
+/** 清理 Hex 文本：逐 token 解析 0x / \x 前缀（如 "0x1 0x2" -> "0102"），移除空白与常见分隔符，不合法时抛出中文错误 */
 export function normalizeHex(input: string): string {
-  let s = input.replace(/0x/gi, '').replace(/\\x/gi, '');
+  const trimmed = input.trim();
+  if (trimmed === '') return '';
+  // 若包含分隔符且含有 0x / \x 前缀，逐 token 清理并把单字符 token（如 0x1）左侧补零为 2 位
+  if (/(?:0x|\\x)/i.test(trimmed) && /[\s,;:\-]/.test(trimmed)) {
+    const tokens = trimmed.split(/[\s,;:\-]+/).filter(Boolean);
+    const parts: string[] = [];
+    for (const rawTok of tokens) {
+      const hasPrefix = /^(?:0x|\\x)/i.test(rawTok);
+      const tok = rawTok.replace(/0x/gi, '').replace(/\\x/gi, '').replace(/_/g, '');
+      if (tok === '') continue;
+      const bad = tok.match(/[^0-9a-fA-F]/);
+      if (bad) {
+        throw new UserError(`Hex 中包含非法字符 “${bad[0]}”，仅允许 0-9、a-f、A-F 及分隔符`);
+      }
+      parts.push(hasPrefix && tok.length % 2 === 1 ? '0' + tok : tok);
+    }
+    return parts.join('');
+  }
+  let s = trimmed.replace(/0x/gi, '').replace(/\\x/gi, '');
   s = s.replace(/[\s_,:;\-]/g, '');
   const bad = s.match(/[^0-9a-fA-F]/);
   if (bad) {

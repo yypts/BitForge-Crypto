@@ -11,7 +11,7 @@ import {
   Shuffle,
   WholeWord,
 } from 'lucide-react';
-import { deflate, gzip, inflate, ungzip } from 'pako';
+import { Inflate, deflate, gzip } from 'pako';
 import type { NodeDefinition, RunContext } from './types';
 import { fieldBool, fieldNumber, fieldString, selectOptions } from './types';
 import type { Params, PortDef } from '../types';
@@ -30,7 +30,7 @@ import {
   utf8Encode,
 } from '../lib/bytes';
 import { gbkDecode, gbkEncode } from '../lib/gbk';
-import { bytesValue, formatNumber, getBytesInput, getStringInput, numberValue, stringValue, valueToBigInt } from '../lib/values';
+import { bytesValue, formatNumber, getBytesInput, getStringInput, numberValue, packNumberToBytes, stringValue, valueToBigInt } from '../lib/values';
 
 /* ------------------------- 动态端口辅助 ------------------------- */
 
@@ -115,7 +115,7 @@ export const encodingNodes: NodeDefinition[] = [
       const mode = fieldString(ctx.params, 'mode', 'hex-to-bytes');
       if (mode === 'hex-to-bytes') {
         const text = getStringInput(ctx.inputs, 'in', 'Hex 文本');
-        const bytes = hexToBytes(text);
+        const bytes = hexToBytes(text, { padOdd: fieldBool(ctx.params, 'padOdd', false) });
         ctx.log(`Hex 解析：${text.trim() === '' ? '空' : text.trim()} → ${bytes.length} 字节`);
         return { outputs: { out: bytesValue(bytes) }, notes: [`解析得到 ${bytes.length} 字节`] };
       }
@@ -131,35 +131,50 @@ export const encodingNodes: NodeDefinition[] = [
     type: 'base64-codec',
     title: 'Base64 编解码',
     category: 'encoding',
-    description: 'Base64 编码（UTF-8 文本 → Base64 文本）与解码（Base64 文本 → UTF-8 文本），支持 URL 安全字母表与无填充模式。',
-    tags: ['base64', 'b64', '编码', '解码', 'base64url'],
+    description: 'Base64 编码与解码，支持文本模式（UTF-8）与原始字节模式（无损处理二进制数据，不产生 U+FFFD），支持 URL 安全字母表与无填充模式。',
+    tags: ['base64', 'b64', '编码', '解码', 'base64url', 'binary'],
     icon: FileCode2,
-    inputs: (p) => [
-      {
-        id: 'in',
-        label: fieldString(p, 'mode', 'encode') === 'encode' ? '文本（UTF-8）' : 'Base64 文本',
-        type: 'string',
-      },
-    ],
-    outputs: (p) => [{ id: 'out', label: fieldString(p, 'mode', 'encode') === 'encode' ? 'Base64 文本' : '解码文本', type: 'string' }],
+    inputs: (p) => {
+      const mode = fieldString(p, 'mode', 'encode');
+      const dataMode = fieldString(p, 'dataMode', 'text');
+      if (mode === 'encode') {
+        return [{ id: 'in', label: dataMode === 'bytes' ? '原始字节' : '文本（UTF-8）', type: dataMode === 'bytes' ? 'bytes' : 'string' }];
+      }
+      return [{ id: 'in', label: 'Base64 文本', type: 'string' }];
+    },
+    outputs: (p) => {
+      const mode = fieldString(p, 'mode', 'encode');
+      const dataMode = fieldString(p, 'dataMode', 'text');
+      if (mode === 'encode') {
+        return [{ id: 'out', label: 'Base64 文本', type: 'string' }];
+      }
+      return [{ id: 'out', label: dataMode === 'bytes' ? '原始字节' : '解码文本', type: dataMode === 'bytes' ? 'bytes' : 'string' }];
+    },
     fields: [
-      { key: 'mode', label: '转换方向', kind: 'select', options: selectOptions([['encode', '编码：文本 → Base64'], ['decode', '解码：Base64 → 文本']]) },
+      { key: 'mode', label: '转换方向', kind: 'select', options: selectOptions([['encode', '编码：数据 → Base64'], ['decode', '解码：Base64 → 数据']]) },
+      { key: 'dataMode', label: '数据类型', kind: 'select', options: selectOptions([['text', 'UTF-8 文本'], ['bytes', '原始字节（二进制无损）']]) },
       { key: 'urlSafe', label: 'URL 安全字母表（- _）', kind: 'toggle', hint: '使用 RFC 4648 §5 的 URL 安全字母表（- 和 _ 代替 + 和 /）。解码时自动识别两种字母表。' },
       { key: 'padding', label: '保留 = 填充', kind: 'toggle', showIf: (p) => fieldString(p, 'mode') === 'encode' },
     ],
-    defaultParams: { mode: 'encode', urlSafe: false, padding: true },
+    defaultParams: { mode: 'encode', dataMode: 'text', urlSafe: false, padding: true },
     run(ctx: RunContext) {
       const mode = fieldString(ctx.params, 'mode', 'encode');
+      const dataMode = fieldString(ctx.params, 'dataMode', 'text');
       const urlSafe = fieldBool(ctx.params, 'urlSafe', false);
       if (mode === 'encode') {
-        const text = getStringInput(ctx.inputs, 'in', '文本');
-        const bytes = utf8Encode(text);
+        const bytes = dataMode === 'bytes'
+          ? getBytesInput(ctx.inputs, 'in', '原始字节')
+          : utf8Encode(getStringInput(ctx.inputs, 'in', '文本'));
         const out = bytesToBase64(bytes, urlSafe, fieldBool(ctx.params, 'padding', true));
-        ctx.log(`Base64 编码：${bytes.length} 字节 UTF-8 → ${out.length} 个字符`);
+        ctx.log(`Base64 编码：${bytes.length} 字节 → ${out.length} 个字符`);
         return { outputs: { out: stringValue(out) }, notes: [`Base64 结果：${out || '(空)'}`] };
       }
       const text = getStringInput(ctx.inputs, 'in', 'Base64 文本');
       const bytes = base64ToBytes(text);
+      if (dataMode === 'bytes') {
+        ctx.log(`Base64 二进制解码：${text.replace(/\s+/g, '').length} 个字符 → ${bytes.length} 字节`);
+        return { outputs: { out: bytesValue(bytes) }, notes: [`解码得到 ${bytes.length} 字节（原始二进制）`] };
+      }
       const out = utf8Decode(bytes, false);
       ctx.log(`Base64 解码：${text.replace(/\s+/g, '').length} 个字符 → ${bytes.length} 字节`);
       return { outputs: { out: stringValue(out) }, notes: [`解码得到 ${bytes.length} 字节，文本：${JSON.stringify(out)}`] };
@@ -404,8 +419,8 @@ export const encodingNodes: NodeDefinition[] = [
       { key: 'mode', label: '操作', kind: 'select', options: selectOptions([['reverse', '反转'], ['slice', '切片'], ['replace', '替换']]) },
       { key: 'start', label: '起始位置（负值从末尾计）', kind: 'number', showIf: (p) => fieldString(p, 'mode') === 'slice' },
       { key: 'count', label: '截取长度（-1 表示到末尾）', kind: 'number', showIf: (p) => fieldString(p, 'mode') === 'slice' },
-      { key: 'search', label: '查找内容', kind: 'text', mono: true, showIf: (p) => fieldString(p, 'mode') === 'replace' },
-      { key: 'replacement', label: '替换为', kind: 'text', mono: true, showIf: (p) => fieldString(p, 'mode') === 'replace' },
+      { key: 'search', label: '查找内容', connectable: true, kind: 'text', mono: true, showIf: (p) => fieldString(p, 'mode') === 'replace' },
+      { key: 'replacement', label: '替换为', connectable: true, kind: 'text', mono: true, showIf: (p) => fieldString(p, 'mode') === 'replace' },
       { key: 'replaceAll', label: '替换全部匹配项', kind: 'toggle', showIf: (p) => fieldString(p, 'mode') === 'replace' },
     ],
     defaultParams: { mode: 'reverse', start: 0, count: -1, search: '', replacement: '', replaceAll: true },
@@ -451,6 +466,7 @@ export const encodingNodes: NodeDefinition[] = [
     ],
     outputs: [
       { id: 'result', label: '结果（数值）', type: 'number' },
+      { id: 'bytes', label: '结果（字节）', type: 'bytes' },
       { id: 'hex', label: '结果 Hex 文本', type: 'string' },
     ],
     fields: [
@@ -462,8 +478,29 @@ export const encodingNodes: NodeDefinition[] = [
       },
       { key: 'a', label: '操作数 A（默认值）', kind: 'text', mono: true, placeholder: '10 或 0x10' },
       { key: 'b', label: '操作数 B（默认值）', kind: 'text', mono: true, placeholder: '3 或 0x03' },
+      {
+        key: 'byteWidth',
+        label: '字节输出宽度',
+        kind: 'select',
+        options: selectOptions([
+          ['auto', '自动最短宽度'],
+          ['1', '1 字节'],
+          ['2', '2 字节'],
+          ['4', '4 字节'],
+          ['8', '8 字节'],
+        ]),
+      },
+      {
+        key: 'endian',
+        label: '字节输出字节序',
+        kind: 'select',
+        options: selectOptions([
+          ['big', '大端 (Big-Endian)'],
+          ['little', '小端 (Little-Endian)'],
+        ]),
+      },
     ],
-    defaultParams: { op: 'add', a: '10', b: '3' },
+    defaultParams: { op: 'add', a: '10', b: '3', byteWidth: 'auto', endian: 'big' },
     run(ctx: RunContext) {
       const resolve = (id: 'a' | 'b', label: string): bigint => {
         if (ctx.inputs[id]) return valueToBigInt(ctx.inputs[id]!, `操作数 ${label.toUpperCase()}`);
@@ -527,22 +564,56 @@ export const encodingNodes: NodeDefinition[] = [
       const data = getBytesInput(ctx.inputs, 'data');
       const format = fieldString(ctx.params, 'format', 'zlib') === 'gzip' ? 'gzip' : 'zlib';
       const mode = fieldString(ctx.params, 'mode', 'compress');
-      let out: Uint8Array;
+      const MAX_DECOMPRESS_BYTES = 64 * 1024 * 1024;
+      let result: Uint8Array;
       try {
         if (mode === 'compress') {
-          out = format === 'gzip' ? gzip(data) : deflate(data);
+          const out = format === 'gzip' ? gzip(data) : deflate(data);
+          result = out instanceof Uint8Array ? out : new Uint8Array(out);
         } else {
           if (data.length === 0) throw new UserError('输入为空，无法解压');
-          out = format === 'gzip' ? ungzip(data) : inflate(data);
+          // 流式解压：分块送入并在每个输出块回调中立即检查 64 MB 上限，防止解压炸弹耗尽内存
+          const chunks: Uint8Array[] = [];
+          let totalBytes = 0;
+          let exceeded = false;
+          let ended = false;
+          let endStatus = 0;
+          const inflator = new Inflate({ windowBits: format === 'gzip' ? 31 : 15 });
+          inflator.onEnd = (status: number) => {
+            ended = true;
+            endStatus = status;
+          };
+          inflator.onData = (chunk: Uint8Array) => {
+            totalBytes += chunk.length;
+            if (totalBytes > MAX_DECOMPRESS_BYTES) {
+              exceeded = true;
+              throw new UserError('解压结果超过 64 MB 安全上限，已中止');
+            }
+            chunks.push(chunk.slice());
+          };
+          const FEED_CHUNK = 65536;
+          for (let pos = 0; pos < data.length; pos += FEED_CHUNK) {
+            const isLast = pos + FEED_CHUNK >= data.length;
+            inflator.push(data.subarray(pos, Math.min(pos + FEED_CHUNK, data.length)), isLast);
+            if (exceeded) throw new UserError('解压结果超过 64 MB 安全上限，已中止');
+            if (inflator.err) {
+              throw new Error(inflator.msg || `pako error ${inflator.err}`);
+            }
+          }
+          if (!ended || endStatus !== 0) {
+            throw new Error(inflator.msg || '压缩流不完整或格式错误');
+          }
+          result = new Uint8Array(totalBytes);
+          let offset = 0;
+          for (const c of chunks) {
+            result.set(c, offset);
+            offset += c.length;
+          }
         }
       } catch (e) {
         if (e instanceof UserError) throw e;
         const msg = e instanceof Error ? e.message : String(e);
         throw new UserError(`${format === 'gzip' ? 'gzip' : 'zlib'} ${mode === 'compress' ? '压缩' : '解压'}失败：${msg || '数据格式无效或已损坏'}`);
-      }
-      const result = out instanceof Uint8Array ? out : new Uint8Array(out);
-      if (mode === 'decompress' && result.length > 64 * 1024 * 1024) {
-        throw new UserError('解压结果超过 64 MB 安全上限，已中止');
       }
       const note = `${format.toUpperCase()} ${mode === 'compress' ? '压缩' : '解压'}：${formatByteCount(data.length)} → ${formatByteCount(result.length)}`;
       ctx.log(note);

@@ -1,8 +1,8 @@
 import { Bug, CirclePause, GitBranch, GitCompareArrows } from 'lucide-react';
 import type { NodeDefinition, RunContext } from './types';
 import { fieldBool, fieldString, selectOptions } from './types';
-import { UserError, parseBigIntFlexible } from '../lib/bytes';
-import { bytesValue, compareNumbers, compareValues, formatNumber, formatValueDetailed, stringValue, tryNumeric, valueLength, valueTypeName } from '../lib/values';
+import { UserError, bytesEqual, bytesToHex, hexToBytes, parseBigIntFlexible, utf8Decode, utf8Encode } from '../lib/bytes';
+import { booleanValue, bytesValue, compareNumbers, compareValues, formatNumber, formatValueDetailed, stringValue, tryNumeric, valueLength, valueTypeName } from '../lib/values';
 
 type CompareOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte';
 
@@ -60,39 +60,127 @@ export const flowNodes: NodeDefinition[] = [
         key: 'mode',
         label: '判断对象',
         kind: 'select',
-        options: selectOptions([['number', '输入值（按数值）'], ['length', '输入长度（字节数 / 字符数）']]),
-        hint: '数值模式：字节数组按大端无符号整数解析，字符串按整数或小数解析。长度模式：字节数组取字节数，字符串取 Unicode 字符数。',
+        options: selectOptions([
+          ['number', '输入值（按数值）'],
+          ['length', '输入长度（字节数 / 字符数）'],
+          ['text', '文本比较（等于/包含/前缀）'],
+          ['bytes', '字节比较（Hex 等于/包含/前缀）'],
+          ['boolean', '布尔真假'],
+        ]),
+        hint: '数值/长度模式按数字比较；文本/字节模式支持判断 magic 或 flag 前缀；布尔模式按真值路由。',
       },
-      { key: 'operator', label: '比较运算', kind: 'select', options: OP_OPTIONS },
-      { key: 'target', label: '比较目标值', kind: 'text', mono: true, placeholder: '例如：0、16、0x100 或 3.5' },
+      {
+        key: 'operator',
+        label: '比较运算',
+        kind: 'select',
+        showIf: (p) => fieldString(p, 'mode', 'number') !== 'boolean',
+        options: selectOptions([
+          ['eq', '等于 =='],
+          ['ne', '不等于 !='],
+          ['gt', '大于 >'],
+          ['gte', '大于等于 >='],
+          ['lt', '小于 <'],
+          ['lte', '小于等于 <='],
+          ['contains', '包含 (contains)'],
+          ['startsWith', '前缀匹配 (startsWith)'],
+          ['endsWith', '后缀匹配 (endsWith)'],
+        ]),
+      },
+      {
+        key: 'target',
+        label: '比较目标值',
+        kind: 'text',
+        mono: true,
+        connectable: true,
+        showIf: (p) => fieldString(p, 'mode', 'number') !== 'boolean',
+        placeholder: '数值支持 0x/0b；字节模式填 Hex（如 7F454C46）',
+      },
     ],
     defaultParams: { mode: 'number', operator: 'gt', target: '0' },
     run(ctx: RunContext) {
       const value = ctx.inputs.value;
       if (!value) throw new UserError('缺少输入值');
       const mode = fieldString(ctx.params, 'mode', 'number');
-      const op = fieldString(ctx.params, 'operator', 'gt') as CompareOp;
+      const op = fieldString(ctx.params, 'operator', 'gt');
       const targetText = fieldString(ctx.params, 'target', '0');
-      let subject: number | bigint;
-      let target: number | bigint;
-      let subjectLabel: string;
-      if (mode === 'length') {
-        if (value.kind === 'number') throw new UserError('长度模式只支持字节数组或字符串输入，当前输入为数值');
-        subject = BigInt(valueLength(value));
-        const t = parseBigIntFlexible(targetText);
-        target = t;
-        subjectLabel = value.kind === 'bytes' ? `${value.bytes.length} 字节` : `${valueLength(value)} 个字符`;
+      let pass = false;
+      let note = '';
+
+      if (mode === 'boolean') {
+        if (value.kind === 'boolean') pass = value.value;
+        else if (value.kind === 'number') pass = value.value !== 0 && value.value !== 0n;
+        else if (value.kind === 'string') {
+          const s = value.text.trim().toLowerCase();
+          pass = s !== '' && s !== 'false' && s !== '0';
+        } else if (value.kind === 'bytes') pass = value.bytes.length > 0 && value.bytes.some((b) => b !== 0);
+        else pass = value.items.length > 0;
+        note = `布尔判断 → ${pass ? '真（走“为真”分支）' : '假（走“为假”分支）'}`;
+      } else if (mode === 'text') {
+        const text =
+          value.kind === 'string'
+            ? value.text
+            : value.kind === 'bytes'
+              ? utf8Decode(value.bytes)
+              : value.kind === 'number'
+                ? formatNumber(value.value)
+                : value.kind === 'boolean'
+                  ? String(value.value)
+                  : '';
+        if (op === 'eq') pass = text === targetText;
+        else if (op === 'ne') pass = text !== targetText;
+        else if (op === 'contains') pass = text.includes(targetText);
+        else if (op === 'startsWith') pass = text.startsWith(targetText);
+        else if (op === 'endsWith') pass = text.endsWith(targetText);
+        else if (op === 'gt') pass = text > targetText;
+        else if (op === 'gte') pass = text >= targetText;
+        else if (op === 'lt') pass = text < targetText;
+        else if (op === 'lte') pass = text <= targetText;
+        else throw new UserError(`文本比较不支持运算符：${op}`);
+        note = `文本条件：“${text.slice(0, 24)}” ${op} “${targetText.slice(0, 24)}” → ${pass ? '真（走“为真”分支）' : '假（走“为假”分支）'}`;
+      } else if (mode === 'bytes') {
+        const actual =
+          value.kind === 'bytes'
+            ? value.bytes
+            : value.kind === 'string'
+              ? utf8Encode(value.text)
+              : null;
+        if (!actual) throw new UserError(`字节比较需要字节数组或字符串，当前为${valueTypeName(value)}`);
+        const expected = hexToBytes(targetText, { padOdd: true });
+        if (op === 'eq') pass = bytesEqual(actual, expected);
+        else if (op === 'ne') pass = !bytesEqual(actual, expected);
+        else if (op === 'startsWith') pass = actual.length >= expected.length && expected.every((b, i) => actual[i] === b);
+        else if (op === 'endsWith') {
+          pass = actual.length >= expected.length && expected.every((b, i) => actual[actual.length - expected.length + i] === b);
+        } else if (op === 'contains') {
+          pass = expected.length === 0;
+          for (let i = 0; !pass && i <= actual.length - expected.length; i++) {
+            if (expected.every((b, j) => actual[i + j] === b)) pass = true;
+          }
+        } else {
+          throw new UserError(`字节比较不支持运算符：${op}`);
+        }
+        note = `字节条件（${op} ${bytesToHex(expected, true, '')}）→ ${pass ? '真（走“为真”分支）' : '假（走“为假”分支）'}`;
       } else {
-        const n = tryNumeric(value);
-        if (n === null) throw new UserError(`输入值无法解析为数值：${formatValueDetailed(value, 40)}`);
-        subject = n;
-        target = parseTargetNumber(targetText);
-        subjectLabel = formatNumber(subject);
+        let subject: number | bigint;
+        let target: number | bigint;
+        let subjectLabel: string;
+        if (mode === 'length') {
+          if (value.kind === 'number') throw new UserError('长度模式只支持字节数组或字符串输入，当前输入为数值');
+          subject = BigInt(valueLength(value));
+          target = parseBigIntFlexible(targetText);
+          subjectLabel = value.kind === 'bytes' ? `${value.bytes.length} 字节` : `${valueLength(value)} 个字符`;
+        } else {
+          const n = tryNumeric(value);
+          if (n === null) throw new UserError(`输入值无法解析为数值：${formatValueDetailed(value, 40)}`);
+          subject = n;
+          target = parseTargetNumber(targetText);
+          subjectLabel = formatNumber(subject);
+        }
+        const cmp = compareNumbers(subject, target);
+        pass = applyOp(cmp, op as CompareOp);
+        const opLabel = OP_OPTIONS.find((o) => o.value === op)?.label ?? op;
+        note = `条件判断：${mode === 'length' ? '长度 ' : '数值 '}${subjectLabel} ${opLabel} ${formatNumber(target)} → ${pass ? '真（走“为真”分支）' : '假（走“为假”分支）'}`;
       }
-      const cmp = compareNumbers(subject, target);
-      const pass = applyOp(cmp, op);
-      const opLabel = OP_OPTIONS.find((o) => o.value === op)?.label ?? op;
-      const note = `条件判断：${mode === 'length' ? '长度 ' : '数值 '}${subjectLabel} ${opLabel} ${formatNumber(target)} → ${pass ? '真（走“为真”分支）' : '假（走“为假”分支）'}`;
       ctx.log(note);
       return {
         outputs: pass ? { true: value, false: undefined } : { true: undefined, false: value },
@@ -114,23 +202,52 @@ export const flowNodes: NodeDefinition[] = [
     ],
     outputs: [
       { id: 'equal', label: '是否相等（1/0）', type: 'number' },
+      { id: 'bool', label: '是否相等（布尔）', type: 'boolean' },
       { id: 'detail', label: '差异详情', type: 'string' },
       { id: 'mask', label: '差异掩码（XOR）', type: 'bytes' },
     ],
-    fields: [],
-    defaultParams: {},
+    fields: [
+      {
+        key: 'mode',
+        label: '比较模式',
+        kind: 'select',
+        options: selectOptions([
+          ['strict', '标准比较（区分大小写）'],
+          ['hex-ci', '文本/Hex 忽略大小写'],
+          ['hex-bytes', 'Hex 文本与原始字节等价'],
+        ]),
+      },
+    ],
+    defaultParams: { mode: 'strict' },
     run(ctx: RunContext) {
       const a = ctx.inputs.a;
       const b = ctx.inputs.b;
       if (!a) throw new UserError('缺少输入 A');
       if (!b) throw new UserError('缺少输入 B');
-      const r = compareValues(a, b);
+      const mode = fieldString(ctx.params, 'mode', 'strict');
+      let lhs = a;
+      let rhs = b;
+      if (mode === 'hex-ci' && a.kind === 'string' && b.kind === 'string') {
+        lhs = stringValue(a.text.trim().toLowerCase());
+        rhs = stringValue(b.text.trim().toLowerCase());
+      } else if (mode === 'hex-bytes') {
+        if (a.kind === 'string' && b.kind === 'bytes') {
+          try { lhs = bytesValue(hexToBytes(a.text, { padOdd: true })); } catch { /* fallback */ }
+        } else if (a.kind === 'bytes' && b.kind === 'string') {
+          try { rhs = bytesValue(hexToBytes(b.text, { padOdd: true })); } catch { /* fallback */ }
+        } else if (a.kind === 'string' && b.kind === 'string') {
+          lhs = stringValue(a.text.replace(/\s+/g, '').toLowerCase());
+          rhs = stringValue(b.text.replace(/\s+/g, '').toLowerCase());
+        }
+      }
+      const r = compareValues(lhs, rhs);
       const note = `比较结果：${r.equal ? '相等' : '不相等'}（${r.detail}）`;
       ctx.log(note);
       const mask = bytesValue(r.mask, r.mask.length > 0 ? { highlightMask: r.mask, note: '差异掩码：为 1 的位表示两输入在该位不同' } : undefined);
       return {
         outputs: {
           equal: { kind: 'number', value: r.equal ? 1 : 0 },
+          bool: booleanValue(r.equal),
           detail: stringValue(r.detail),
           mask,
         },

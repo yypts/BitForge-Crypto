@@ -1,5 +1,6 @@
 /** 自定义密码组件核心：S 盒工具与 TEA / XTEA / XXTEA 纯 JS 实现（无任何外部依赖） */
-import { UserError, bytesToHex, hexToBytes, parseBigIntFlexible } from './bytes';
+import { UserError, bytesToHex, hexToBytes, parseBigIntFlexible, type Endian } from './bytes';
+import { pkcs7Pad, pkcs7Unpad } from './crypto';
 
 /* ------------------------------------------------------------------ */
 /* S 盒                                                                */
@@ -152,6 +153,8 @@ export interface TeaTransformOptions {
   rounds: number;
   delta: number;
   padding: boolean;
+  /** 32 位字字节序，默认 'big'（大端）；处理 x86/ARM 内存小端数据时可设为 'little' */
+  endian?: Endian;
   /** 每轮结束回调：round 从 1 开始；blockIndex 从 0 开始；state 为该块（XXTEA 为整段）当前字节 */
   onRound?: (round: number, blockIndex: number, blocks: number, state: Uint8Array) => void;
 }
@@ -165,41 +168,59 @@ export function validateTeaParams(key: Uint8Array, rounds: number, delta: number
   if (!Number.isInteger(delta) || delta < 0 || delta > 0xffffffff) throw new UserError('Delta 必须是 32 位无符号整数（0x00000000–0xFFFFFFFF）');
 }
 
-function keyToWords(key: Uint8Array): [number, number, number, number] {
+function readU32(b: Uint8Array, off: number, endian: Endian = 'big'): number {
+  if (endian === 'little') {
+    return (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0;
+  }
+  return ((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) >>> 0;
+}
+
+function writeU32(b: Uint8Array, off: number, v: number, endian: Endian = 'big'): void {
+  if (endian === 'little') {
+    b[off] = v & 0xff;
+    b[off + 1] = (v >>> 8) & 0xff;
+    b[off + 2] = (v >>> 16) & 0xff;
+    b[off + 3] = (v >>> 24) & 0xff;
+  } else {
+    b[off] = (v >>> 24) & 0xff;
+    b[off + 1] = (v >>> 16) & 0xff;
+    b[off + 2] = (v >>> 8) & 0xff;
+    b[off + 3] = v & 0xff;
+  }
+}
+
+function keyToWords(key: Uint8Array, endian: Endian = 'big'): [number, number, number, number] {
   return [
-    ((key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3]) >>> 0,
-    ((key[4] << 24) | (key[5] << 16) | (key[6] << 8) | key[7]) >>> 0,
-    ((key[8] << 24) | (key[9] << 16) | (key[10] << 8) | key[11]) >>> 0,
-    ((key[12] << 24) | (key[13] << 16) | (key[14] << 8) | key[15]) >>> 0,
+    readU32(key, 0, endian),
+    readU32(key, 4, endian),
+    readU32(key, 8, endian),
+    readU32(key, 12, endian),
   ];
 }
 
 function readU32BE(b: Uint8Array, off: number): number {
-  return ((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) >>> 0;
+  return readU32(b, off, 'big');
 }
 
 function writeU32BE(b: Uint8Array, off: number, v: number): void {
-  b[off] = (v >>> 24) & 0xff;
-  b[off + 1] = (v >>> 16) & 0xff;
-  b[off + 2] = (v >>> 8) & 0xff;
-  b[off + 3] = v & 0xff;
+  writeU32(b, off, v, 'big');
 }
 
-function bytesToWordsBE(data: Uint8Array): Uint32Array {
+function bytesToWords(data: Uint8Array, endian: Endian = 'big'): Uint32Array {
   const words = new Uint32Array(data.length / 4);
-  for (let i = 0; i < words.length; i++) words[i] = readU32BE(data, i * 4);
+  for (let i = 0; i < words.length; i++) words[i] = readU32(data, i * 4, endian);
   return words;
 }
 
-function wordsToBytesBE(words: Uint32Array): Uint8Array {
+function wordsToBytes(words: Uint32Array, endian: Endian = 'big'): Uint8Array {
   const out = new Uint8Array(words.length * 4);
-  for (let i = 0; i < words.length; i++) writeU32BE(out, i * 4, words[i]);
+  for (let i = 0; i < words.length; i++) writeU32(out, i * 4, words[i], endian);
   return out;
 }
 
 /** TEA 单块加密 / 解密（v0,v1 为大端 32 位字） */
-export function teaBlock(v0In: number, v1In: number, key: Uint8Array, rounds: number, delta: number, encrypt: boolean): [number, number] {
-  const [k0, k1, k2, k3] = keyToWords(key);
+export function teaBlock(v0In: number, v1In: number, key: Uint8Array, rounds: number, delta: number, encrypt: boolean, endian: Endian = 'big'): [number, number] {
+  const [k0, k1, k2, k3] = keyToWords(key, endian);
   let v0 = v0In >>> 0;
   let v1 = v1In >>> 0;
   const d = delta >>> 0;
@@ -222,8 +243,8 @@ export function teaBlock(v0In: number, v1In: number, key: Uint8Array, rounds: nu
 }
 
 /** XTEA 单块加密 / 解密 */
-export function xteaBlock(v0In: number, v1In: number, key: Uint8Array, rounds: number, delta: number, encrypt: boolean): [number, number] {
-  const k = keyToWords(key);
+export function xteaBlock(v0In: number, v1In: number, key: Uint8Array, rounds: number, delta: number, encrypt: boolean, endian: Endian = 'big'): [number, number] {
+  const k = keyToWords(key, endian);
   let v0 = v0In >>> 0;
   let v1 = v1In >>> 0;
   const d = delta >>> 0;
@@ -246,10 +267,10 @@ export function xteaBlock(v0In: number, v1In: number, key: Uint8Array, rounds: n
 }
 
 /** XXTEA 多字块加密 / 解密（原地修改 words，n >= 2） */
-export function xxteaWords(words: Uint32Array, key: Uint8Array, rounds: number, delta: number, encrypt: boolean): void {
+export function xxteaWords(words: Uint32Array, key: Uint8Array, rounds: number, delta: number, encrypt: boolean, endian: Endian = 'big'): void {
   const n = words.length;
   if (n < 2) throw new UserError('XXTEA 至少需要 2 个 32 位字（8 字节）的数据块');
-  const k = keyToWords(key);
+  const k = keyToWords(key, endian);
   const d = delta >>> 0;
   const mx = (p: number, e: number, sum: number, y: number, z: number): number => {
     const a = ((z >>> 5) ^ (y << 2)) + ((y >>> 3) ^ (z << 4));
@@ -286,27 +307,18 @@ export function xxteaWords(words: Uint32Array, key: Uint8Array, rounds: number, 
 }
 
 function pkcs7Pad8(data: Uint8Array): Uint8Array {
-  const padLen = 8 - (data.length % 8);
-  const out = new Uint8Array(data.length + padLen);
-  out.set(data, 0);
-  out.fill(padLen, data.length);
-  return out;
+  return pkcs7Pad(data, 8);
 }
 
 function pkcs7Unpad8(data: Uint8Array): Uint8Array {
   if (data.length === 0 || data.length % 8 !== 0) {
     throw new UserError('TEA 家族解密失败：密文长度必须是 8 字节的整数倍（或数据为空）');
   }
-  const padLen = data[data.length - 1];
-  if (padLen < 1 || padLen > 8) {
+  try {
+    return pkcs7Unpad(data, 8);
+  } catch {
     throw new UserError('TEA 家族解密失败：PKCS#7 填充无效（密钥、轮数、Delta 或模式可能不正确）');
   }
-  for (let i = data.length - padLen; i < data.length; i++) {
-    if (data[i] !== padLen) {
-      throw new UserError('TEA 家族解密失败：PKCS#7 填充无效（密钥、轮数、Delta 或模式可能不正确）');
-    }
-  }
-  return data.slice(0, data.length - padLen);
 }
 
 /**
@@ -317,6 +329,7 @@ function pkcs7Unpad8(data: Uint8Array): Uint8Array {
  */
 export function teaFamilyTransform(data: Uint8Array, opts: TeaTransformOptions): Uint8Array {
   const { mode, encrypt, key, rounds, delta, padding, onRound } = opts;
+  const endian: Endian = opts.endian === 'little' ? 'little' : 'big';
   validateTeaParams(key, rounds, delta);
   const modeLabel = mode;
 
@@ -336,11 +349,11 @@ export function teaFamilyTransform(data: Uint8Array, opts: TeaTransformOptions):
       }
       buf = data.slice();
     }
-    const words = bytesToWordsBE(buf);
+    const words = bytesToWords(buf, endian);
     const totalRounds = rounds;
     try {
       // 分轮执行以便输出每轮中间结果
-      const keyWords = keyToWords(key);
+      const keyWords = keyToWords(key, endian);
       if (encrypt) {
         let z = words[words.length - 1];
         let sum = 0;
@@ -358,7 +371,7 @@ export function teaFamilyTransform(data: Uint8Array, opts: TeaTransformOptions):
           const a0 = (((z >>> 5) ^ (y0 << 2)) + ((y0 >>> 3) ^ (z << 4))) >>> 0;
           const b0 = (((sum ^ y0) + (keyWords[((words.length - 1) & 3) ^ e] ^ z)) >>> 0);
           z = words[words.length - 1] = (words[words.length - 1] + ((a0 ^ b0) >>> 0)) >>> 0;
-          if (onRound) onRound(q + 1, 0, 1, wordsToBytesBE(words));
+          if (onRound) onRound(q + 1, 0, 1, wordsToBytes(words, endian));
         }
       } else {
         let sum = Math.imul(delta >>> 0, totalRounds) >>> 0;
@@ -376,10 +389,10 @@ export function teaFamilyTransform(data: Uint8Array, opts: TeaTransformOptions):
           const b = (((sum ^ y) + (keyWords[e] ^ z)) >>> 0);
           y = words[0] = (words[0] - ((a ^ b) >>> 0)) >>> 0;
           sum = (sum - (delta >>> 0)) >>> 0;
-          if (onRound) onRound(q + 1, 0, 1, wordsToBytesBE(words));
+          if (onRound) onRound(q + 1, 0, 1, wordsToBytes(words, endian));
         }
       }
-      buf = wordsToBytesBE(words);
+      buf = wordsToBytes(words, endian);
     } catch (e) {
       if (e instanceof UserError) throw e;
       throw new UserError(`${modeLabel} 变换失败：${e instanceof Error ? e.message : String(e)}`);
@@ -404,8 +417,8 @@ export function teaFamilyTransform(data: Uint8Array, opts: TeaTransformOptions):
     const blocks = buf.length / 8;
     for (let b = 0; b < blocks; b++) {
       const off = b * 8;
-      let v0 = readU32BE(buf, off);
-      let v1 = readU32BE(buf, off + 4);
+      let v0 = readU32(buf, off, endian);
+      let v1 = readU32(buf, off + 4, endian);
       const blockFn = mode === 'TEA' ? teaBlock : xteaBlock;
       const outBlock = new Uint8Array(8);
       if (!onRound) {
@@ -435,8 +448,8 @@ export function teaFamilyTransform(data: Uint8Array, opts: TeaTransformOptions):
     const off = b * 8;
     const blockFn = mode === 'TEA' ? teaBlock : xteaBlock;
     if (!onRound) {
-      let v0 = readU32BE(buf, off);
-      let v1 = readU32BE(buf, off + 4);
+      let v0 = readU32(buf, off, endian);
+      let v1 = readU32(buf, off + 4, endian);
       [v0, v1] = blockFn(v0, v1, key, rounds, delta, false);
       writeU32BE(buf, off, v0);
       writeU32BE(buf, off + 4, v1);
@@ -464,11 +477,12 @@ function execTeaOrXteaRounds(
   delta: number,
   encrypt: boolean,
   onRound: (round: number, v0: number, v1: number) => void,
+  endian: Endian = 'big',
 ): void {
-  const k = keyToWords(key);
+  const k = keyToWords(key, endian);
   const d = delta >>> 0;
-  let v0 = readU32BE(buf, off);
-  let v1 = readU32BE(buf, off + 4);
+  let v0 = readU32(buf, off, endian);
+  let v1 = readU32(buf, off + 4, endian);
   if (mode === 'TEA') {
     if (encrypt) {
       let sum = 0;

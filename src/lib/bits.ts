@@ -222,11 +222,14 @@ export function multiExtractBits(data: Uint8Array, segments: BitSegment[]): BitR
     acc = (acc << BigInt(seg.length)) | ((u >> BigInt(seg.start)) & maskBigInt(seg.length));
   }
   const outLen = Math.ceil(total / 8);
+  const pad = outLen * 8 - total;
+  const shifted = pad > 0 ? acc << BigInt(pad) : acc;
+  const hMask = pad > 0 ? maskBigInt(total) << BigInt(pad) : maskBigInt(total);
   return {
-    bytes: bigIntToBytes(acc, outLen),
+    bytes: bigIntToBytes(shifted, outLen),
     meta: {
-      highlightMask: bigIntToBytes(maskBigInt(total), outLen),
-      note: `按列出顺序提取 ${segments.length} 段并拼接（首段位于最高位，共 ${total} 位，右侧补 ${outLen * 8 - total} 个 0 至字节对齐）`,
+      highlightMask: bigIntToBytes(hMask, outLen),
+      note: `按列出顺序提取 ${segments.length} 段并拼接（首段位于最高位，共 ${total} 位，右侧补 ${pad} 个 0 至字节对齐）`,
     },
   };
 }
@@ -259,7 +262,7 @@ export function concatBitSegments(parts: Uint8Array[], widths: number[]): BitRes
     bytes: bigIntToBytes(acc, outLen),
     meta: {
       highlightMask: bigIntToBytes(maskBigInt(total), outLen),
-      note: `拼接 ${parts.length} 段，共 ${total} 位（${resolved.join(' + ')}），首段位于最高位`,
+      note: `拼接 ${parts.length} 段，共 ${total} 位（${resolved.join(' + ')}），首段位于最高位，高位左侧补 ${outLen * 8 - total} 个 0 至字节对齐`,
     },
   };
 }
@@ -279,10 +282,28 @@ export function reverseBits(data: Uint8Array): BitResult {
   };
 }
 
-export function swapEndian(data: Uint8Array): BitResult {
+export function swapEndian(data: Uint8Array, wordSize = 0): BitResult {
+  if (wordSize <= 0) {
+    return {
+      bytes: data.slice().reverse(),
+      meta: allBitsMeta(data.length * 8, `字节序反转：${data.length} 个字节整体逆序排列（大端 ↔ 小端）`),
+    };
+  }
+  if (![2, 4, 8].includes(wordSize)) {
+    throw new UserError(`字长只能为 0（整体）/ 2 / 4 / 8 字节（当前：${wordSize}）`);
+  }
+  if (data.length % wordSize !== 0) {
+    throw new UserError(`按 ${wordSize} 字节分组反转要求输入长度（${data.length}）为 ${wordSize} 的整数倍`);
+  }
+  const out = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i += wordSize) {
+    for (let j = 0; j < wordSize; j++) {
+      out[i + j] = data[i + wordSize - 1 - j];
+    }
+  }
   return {
-    bytes: data.slice().reverse(),
-    meta: allBitsMeta(data.length * 8, `字节序反转：${data.length} 个字节逆序排列（大端 ↔ 小端）`),
+    bytes: out,
+    meta: allBitsMeta(data.length * 8, `按 ${wordSize} 字节字长逐字反转字节序（共 ${data.length / wordSize} 个字）`),
   };
 }
 

@@ -264,7 +264,9 @@ export const shortKeyBruteNode: NodeDefinition = {
   inputs: [{ id: 'data', label: '密文字节', type: 'bytes' }],
   outputs: [
     { id: 'best', label: '最佳明文', type: 'bytes' },
-    { id: 'bestKey', label: '最佳密钥说明', type: 'string' },
+    { id: 'bestKey', label: '最佳密钥（字节）', type: 'bytes' },
+    { id: 'bestKeyText', label: '最佳密钥说明', type: 'string' },
+    { id: 'candidateKeys', label: '候选密钥数组（字节）', type: 'array' },
     { id: 'results', label: '候选明文数组（Top-N）', type: 'array' },
     { id: 'table', label: '候选榜单（文本）', type: 'string' },
     { id: 'stats', label: '统计与停止原因', type: 'string' },
@@ -280,8 +282,8 @@ export const shortKeyBruteNode: NodeDefinition = {
         ['tea', '低轮 TEA-ECB（前缀 + 计数器穷举密钥）'],
       ]),
     },
-    { key: 'xorMaxKeyLength', label: 'XOR 最大密钥长度', kind: 'number', min: 1, max: 3, showIf: (p) => fieldString(p, 'cipher', 'xor') === 'xor', hint: '枚举 1..N 字节全部密钥；3 字节共约 1680 万个密钥，请配合超时与中断使用。' },
-    { key: 'teaRounds', label: 'TEA 轮数（低轮）', kind: 'number', min: 1, max: 64, showIf: (p) => fieldString(p, 'cipher') === 'tea', hint: '对每个候选密钥尝试 TEA 解密并按 PKCS#7 填充有效性筛选。' },
+    { key: 'xorMaxKeyLength', label: 'XOR 最大密钥长度', kind: 'number', min: 1, max: 3, connectable: true, showIf: (p) => fieldString(p, 'cipher', 'xor') === 'xor', hint: '枚举 1..N 字节全部密钥；3 字节共约 1680 万个密钥，请配合超时与中断使用。' },
+    { key: 'teaRounds', label: 'TEA 轮数（低轮）', kind: 'number', min: 1, max: 64, connectable: true, showIf: (p) => fieldString(p, 'cipher') === 'tea', hint: '对每个候选密钥尝试 TEA 解密并按 PKCS#7 填充有效性筛选。' },
     { key: 'teaKeyPrefix', label: 'TEA 密钥前缀（Hex）', kind: 'text', mono: true, showIf: (p) => fieldString(p, 'cipher') === 'tea', hint: '前缀字节数 + 计数器字节数必须等于 16（128 位密钥）；例如 14 字节前缀 + 2 字节计数器。' },
     { key: 'teaCounterBytes', label: 'TEA 计数器字节数', kind: 'select', options: selectOptions([['1', '1 字节（256 个密钥）'], ['2', '2 字节（65,536 个密钥）'], ['3', '3 字节（16,777,216 个密钥）']]), showIf: (p) => fieldString(p, 'cipher') === 'tea' },
     { key: 'maxResults', label: '只保留前 N 个最优结果', kind: 'number', min: 1, max: 200, hint: '结果按可读性评分降序排列并截断，避免结果过多。' },
@@ -381,7 +383,7 @@ export const shortKeyBruteNode: NodeDefinition = {
           evaluated++;
           const plain = new Uint8Array(data.length);
           for (let i = 0; i < data.length; i++) plain[i] = (aInv * ((data[i] - b) & 0xff)) & 0xff;
-          pushTop(top, { keyDesc: `仿射密钥 a=${a}, b=${b}（a⁻¹=${aInv}）`, plain, breakdown: readabilityScore(plain) }, maxResults);
+          pushTop(top, { keyBytes: Uint8Array.from([a, b]), keyDesc: `仿射密钥 a=${a}, b=${b}（a⁻¹=${aInv}）`, plain, breakdown: readabilityScore(plain) }, maxResults);
         }
       }
     } else if (cipher === 'tea') {
@@ -464,7 +466,9 @@ export const shortKeyBruteNode: NodeDefinition = {
     return {
       outputs: {
         best: top[0] ? bytesValue(top[0].plain) : undefined,
-        bestKey: stringValue(top[0]?.keyDesc ?? '无有效候选'),
+        bestKey: top[0]?.keyBytes ? bytesValue(top[0].keyBytes) : undefined,
+        bestKeyText: stringValue(top[0]?.keyDesc ?? '无有效候选'),
+        candidateKeys: arrayValue(top.filter((c) => c.keyBytes).map((c) => bytesValue(c.keyBytes!))),
         results: arrayValue(top.map((c) => bytesValue(c.plain))),
         table: stringValue(table),
         stats: stringValue(stats),
@@ -780,7 +784,7 @@ export const repeatBlockNode: NodeDefinition = {
 
 function multiDiffInputs(params: Params): PortDef[] {
   const raw = Number(fieldString(params, 'groupCount', '2'));
-  const count = Math.min(6, Math.max(2, Number.isFinite(raw) ? Math.trunc(raw) : 2));
+  const count = Math.min(32, Math.max(2, Number.isFinite(raw) ? Math.trunc(raw) : 2));
   return Array.from({ length: count }, (_, i) => ({
     id: `g${i + 1}`,
     label: `数据组 ${i + 1}`,
@@ -809,9 +813,11 @@ export const multiDiffNode: NodeDefinition = {
   fields: [
     {
       key: 'groupCount',
-      label: '对比数据组数（2–6）',
-      kind: 'select',
-      options: selectOptions([['2', '2 组'], ['3', '3 组'], ['4', '4 组'], ['5', '5 组'], ['6', '6 组']]),
+      label: '对比数据组数（2–32）',
+      kind: 'number',
+      min: 2,
+      max: 32,
+      step: 1,
       hint: '仅连接了其中部分组时，至少需要有效连接 2 组；未连接的可选组会被忽略。',
     },
   ],
@@ -821,7 +827,12 @@ export const multiDiffNode: NodeDefinition = {
     const groups: { label: string; bytes: Uint8Array }[] = [];
     for (const p of ports) {
       const v = ctx.inputs[p.id];
-      if (v !== undefined) groups.push({ label: p.label, bytes: valueToBytes(v) });
+      if (v !== undefined) {
+        if (v.kind === 'array') {
+          throw new UserError(`${p.label}是数组，多组差分不支持直接对比数组缩略文本，请先取单个元素或用「类型转换」拼接为字节`);
+        }
+        groups.push({ label: p.label, bytes: valueToBytes(v) });
+      }
     }
     if (groups.length < 2) {
       throw new UserError(`至少需要连接两组有效数据才能进行多组差分对比（当前有效 ${groups.length} 组）`);

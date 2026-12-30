@@ -97,10 +97,12 @@ describe('位运算核心（任意长度字节数组）', () => {
 
     expect(out(multiExtractBits(h('12 34 56'), [{ start: 0, length: 4 }, { start: 8, length: 4 }, { start: 16, length: 8 }]).bytes)).toBe('64 12');
     const r = multiExtractBits(h('12 34 56'), [{ start: 0, length: 4 }, { start: 8, length: 4 }, { start: 16, length: 4 }]);
-    expect(out(r.bytes)).toBe('06 42');
-    expect(bytesToHex(r.meta?.highlightMask!)).toBe('0FFF');
+    // 12 位结果按说明右侧补 4 个 0 至字节对齐：0x642 << 4 = 0x6420
+    expect(out(r.bytes)).toBe('64 20');
+    expect(bytesToHex(r.meta?.highlightMask!)).toBe('FFF0');
     // 起始位不在字节边界 + 超出位宽
-    expect(out(multiExtractBits(h('1234'), [{ start: 3, length: 5 }]).bytes)).toBe('06');
+    // 5 位 0b00110 右侧补 3 个 0 至字节对齐 → 0b00110000 = 0x30
+    expect(out(multiExtractBits(h('1234'), [{ start: 3, length: 5 }]).bytes)).toBe('30');
   });
 
   it('位拼接（指定位宽 / 自动位宽 / 截断与补零）', () => {

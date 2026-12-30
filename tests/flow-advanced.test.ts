@@ -362,9 +362,10 @@ describe('循环节点', () => {
       { id: 'in1', label: 'a', type: 'any', internalNodeId: 'dbg', internalHandle: 'in' },
       { id: 'in2', label: 'b', type: 'any', internalNodeId: 'dbg', internalHandle: 'in' },
     ], []);
+    // 多输入子工作流现在已支持作为循环体（仍要求至少 1 个输出端口）
     const r1 = await inGraph(twoInputs);
     expect(r1.runtime.loop.status).toBe('error');
-    expect(r1.runtime.loop.error).toContain('最多只能有 1 个输入端口');
+    expect(r1.runtime.loop.error).toContain('至少需要定义 1 个输出端口');
     const noOutput = sf('sf-no-out', '没有输出', [n('dbg', 'debug-print')], [], [], []);
     const r2 = await inGraph(noOutput);
     expect(r2.runtime.loop.status).toBe('error');

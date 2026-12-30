@@ -13,16 +13,19 @@ import {
   parseBigIntFlexible,
   utf8Decode,
 } from '../lib/bytes';
-import { bytesValue, formatValueShort, getBytesInput, numberValue, stringValue, valueToBigInt } from '../lib/values';
+import { arrayValue, booleanValue, bytesValue, formatValueShort, getBytesInput, numberValue, stringValue, valueToBigInt } from '../lib/values';
 
 function sliceOutputs(params: Params): PortDef[] {
   const raw = Number(fieldString(params, 'count', '4'));
-  const count = Math.min(8, Math.max(1, Number.isFinite(raw) ? Math.trunc(raw) : 4));
-  return Array.from({ length: count }, (_, i) => ({
+  const count = Math.min(64, Math.max(1, Number.isFinite(raw) ? Math.trunc(raw) : 4));
+  const ports: PortDef[] = Array.from({ length: count }, (_, i) => ({
     id: `part${i + 1}`,
     label: `段 ${i + 1}`,
     type: 'bytes' as const,
   }));
+  ports.push({ id: 'all', label: '全部段（数组）', type: 'array' });
+  ports.push({ id: 'remainder', label: '剩余字节', type: 'bytes' });
+  return ports;
 }
 
 interface StructField {
@@ -45,14 +48,23 @@ function parseStructDefs(json: string): StructField[] {
   if (!Array.isArray(parsed) || parsed.length === 0) {
     throw new UserError('结构体定义必须是非空 JSON 数组，例如 [{"name":"magic","offset":0,"length":4,"type":"hex"}]');
   }
+  const seenNames = new Set<string>();
   return parsed.map((item, i) => {
     if (typeof item !== 'object' || item === null) throw new UserError(`第 ${i + 1} 个字段定义必须是对象`);
     const obj = item as Record<string, unknown>;
     const name = typeof obj.name === 'string' && obj.name.trim() !== '' ? obj.name.trim() : `field_${i + 1}`;
-    const offset = Number(obj.offset);
-    const length = Number(obj.length);
-    if (!Number.isInteger(offset) || offset < 0) throw new UserError(`字段 “${name}” 的 offset 必须是非负整数`);
-    if (!Number.isInteger(length) || length < 1) throw new UserError(`字段 “${name}” 的 length 必须是正整数`);
+    if (seenNames.has(name)) {
+      throw new UserError(`结构体定义中存在重复字段名：“${name}”`);
+    }
+    seenNames.add(name);
+    if (typeof obj.offset !== 'number' || !Number.isInteger(obj.offset) || obj.offset < 0) {
+      throw new UserError(`字段 “${name}” 的 offset 必须是非负整数`);
+    }
+    if (typeof obj.length !== 'number' || !Number.isInteger(obj.length) || obj.length < 1) {
+      throw new UserError(`字段 “${name}” 的 length 必须是正整数`);
+    }
+    const offset = obj.offset;
+    const length = obj.length;
     const type = String(obj.type ?? 'hex').toLowerCase();
     if (!(STRUCT_TYPES as readonly string[]).includes(type)) {
       throw new UserError(`字段 “${name}” 的 type 不受支持：“${type}”（可选：uint / int / bool / hex / bytes / ascii / utf8）`);
@@ -141,12 +153,13 @@ export const parseNodes: NodeDefinition[] = [
     inputs: [{ id: 'data', label: '数据', type: 'bytes' }],
     outputs: sliceOutputs,
     fields: [
-      { key: 'unit', label: '切分单位', kind: 'select', options: selectOptions([['1', '字节（1 字节）'], ['2', '字 Word（2 字节）'], ['4', '双字 DWord（4 字节）']]) },
-      { key: 'count', label: '切分段数（1–8）', kind: 'number', min: 1, max: 8 },
+      { key: 'unit', label: '切分单位', kind: 'select', connectable: true, options: selectOptions([['1', '字节（1 字节）'], ['2', '字 Word（2 字节）'], ['4', '双字 DWord（4 字节）']]) },
+      { key: 'count', label: '切分段数（1–64）', kind: 'number', min: 1, max: 64, step: 1, connectable: true },
       {
         key: 'endian',
         label: '每段字节序',
         kind: 'select',
+        connectable: true,
         options: selectOptions([['big', '大端（保持原字节顺序）'], ['little', '小端（每段字节逆序）']]),
         hint: '仅对 2 / 4 字节单位生效：小端模式下每个片段内部的字节会被逆序。',
       },
@@ -155,22 +168,32 @@ export const parseNodes: NodeDefinition[] = [
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
       const unit = Number(fieldString(ctx.params, 'unit', '2'));
-      const count = Math.min(8, Math.max(1, Math.round(fieldNumber(ctx.params, 'count', 4))));
+      const rawCount = fieldNumber(ctx.params, 'count', 4);
+      if (!Number.isInteger(rawCount) || rawCount < 1 || rawCount > 64) {
+        throw new UserError(`切分段数必须为 1–64 之间的整数（当前：${rawCount}）`);
+      }
+      const count = Math.trunc(rawCount);
       const endian = fieldString(ctx.params, 'endian', 'big') === 'little' ? 'little' : 'big';
       const need = unit * count;
       if (data.length < need) {
         throw new UserError(`数据只有 ${data.length} 字节，不足以切分 ${count} 段 × ${unit} 字节（需要 ${need} 字节）`);
       }
-      const outputs: Record<string, ReturnType<typeof bytesValue> | undefined> = {};
+      const outputs: Record<string, import('../types').PortValue | undefined> = {};
       const parts: string[] = [];
+      const arrItems: ReturnType<typeof bytesValue>[] = [];
       for (let i = 0; i < count; i++) {
         let part = data.slice(i * unit, (i + 1) * unit);
         if (unit > 1 && endian === 'little') part = part.reverse();
-        outputs[`part${i + 1}`] = bytesValue(part);
+        const bv = bytesValue(part);
+        outputs[`part${i + 1}`] = bv;
+        arrItems.push(bv);
         parts.push(`段${i + 1}=${bytesToHex(part, true, ' ')}`);
       }
-      const rest = data.length - need;
-      const note = `按 ${unit} 字节切分 ${count} 段（${endian === 'little' ? '小端' : '大端'}）${rest > 0 ? `，剩余 ${rest} 字节未使用` : ''}`;
+      const rem = data.slice(need);
+      outputs.all = arrayValue(arrItems);
+      outputs.remainder = bytesValue(rem);
+      const rest = rem.length;
+      const note = `按 ${unit} 字节切分 ${count} 段（${endian === 'little' ? '小端' : '大端'}）${rest > 0 ? `，剩余 ${rest} 字节` : ''}`;
       ctx.log(`${note}：${parts.join(' | ')}`);
       return { outputs, notes: [note] };
     },
@@ -191,15 +214,16 @@ export const parseNodes: NodeDefinition[] = [
     ],
     fields: [
       { key: 'format', label: '解析格式', kind: 'select', options: selectOptions([['length-prefix', '长度前缀（Length + Value）'], ['tlv', '简单 TLV（Type + Length + Value）']]) },
-      { key: 'offset', label: '头部跳过字节数', kind: 'number', min: 0, hint: '解析前先跳过指定字节（例如文件头）。' },
-      { key: 'lengthSize', label: '长度字段大小', kind: 'select', options: selectOptions([['1', '1 字节'], ['2', '2 字节'], ['4', '4 字节']]) },
-      { key: 'endian', label: '长度字段字节序', kind: 'select', options: selectOptions([['big', '大端 Big-endian'], ['little', '小端 Little-endian']]) },
+      { key: 'offset', label: '头部跳过字节数', kind: 'number', min: 0, connectable: true, hint: '解析前先跳过指定字节（例如文件头）。' },
+      { key: 'lengthSize', label: '长度字段大小', kind: 'select', connectable: true, options: selectOptions([['1', '1 字节'], ['2', '2 字节'], ['4', '4 字节']]) },
+      { key: 'endian', label: '长度字段字节序', kind: 'select', connectable: true, options: selectOptions([['big', '大端 Big-endian'], ['little', '小端 Little-endian']]) },
     ],
     defaultParams: { format: 'length-prefix', offset: 0, lengthSize: 1, endian: 'big' },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
       const format = fieldString(ctx.params, 'format', 'length-prefix');
       const offset = requireInt(ctx.params, 'offset', '头部跳过字节数');
+      if (offset < 0) throw new UserError(`头部跳过字节数不能为负数（当前：${offset}）`);
       const lengthSize = Number(fieldString(ctx.params, 'lengthSize', '1'));
       const endian = fieldString(ctx.params, 'endian', 'big') === 'little' ? 'little' : 'big';
       if (![1, 2, 4].includes(lengthSize)) throw new UserError('长度字段大小只能为 1 / 2 / 4 字节');
@@ -240,7 +264,7 @@ export const parseNodes: NodeDefinition[] = [
     type: 'struct-map',
     title: '结构体映射',
     category: 'parse',
-    description: '使用 JSON 描述字段布局（偏移 + 长度 + 类型），把字节流解析成可读的字段文本与 JSON。支持 uint / int / bool / hex / ascii / utf8。',
+    description: '使用 JSON 描述字段布局（偏移 + 长度 + 类型），把字节流解析成可读的字段文本与 JSON。支持 uint / int / bool / hex / bytes / ascii / utf8。',
     tags: ['结构体', 'struct', '映射', 'json', '字段', '解析', 'ctf'],
     icon: Braces,
     width: 320,

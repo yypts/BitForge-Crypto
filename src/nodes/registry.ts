@@ -11,6 +11,7 @@ import { crackNodes } from './crack';
 import { flowAdvancedNodes } from './flowAdvanced';
 import { arrayOpsNodes } from './arrayOps';
 import { loopBatchNode } from './loopBatch';
+import { composabilityNodes } from './composability';
 
 /**
  * 插件式节点注册表。
@@ -26,6 +27,7 @@ const plugins: NodeDefinition[] = [
   ...flowAdvancedNodes,
   ...arrayOpsNodes,
   loopBatchNode,
+  ...composabilityNodes,
   ...customNodes,
   ...crackNodes,
   ...analysisNodes,

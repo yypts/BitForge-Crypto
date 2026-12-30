@@ -16,6 +16,7 @@ import {
   computeHmac,
   crc32,
   derivePbkdf2,
+  randomBytes,
   rc4,
   u32Hex,
   xorStream,
@@ -23,7 +24,7 @@ import {
   type HashAlgorithm,
   type ShaAlgorithm,
 } from '../lib/crypto';
-import { bytesValue, getBytesInput, numberValue, stringValue } from '../lib/values';
+import { bytesValue, getBytesInput, getBytesInputs, numberValue, stringValue } from '../lib/values';
 
 const KEY_ENCODING_OPTIONS = [
   { value: 'hex', label: 'Hex 十六进制' },
@@ -56,7 +57,7 @@ export const cryptoNodes: NodeDefinition[] = [
     description: '计算数据的 SHA-256、SHA-1（WebCrypto）或 MD5 摘要，同时输出原始摘要字节与十六进制文本。',
     tags: ['哈希', 'hash', 'sha256', 'sha-1', 'md5', '摘要', 'digest'],
     icon: Fingerprint,
-    inputs: [{ id: 'data', label: '数据', type: 'bytes' }],
+    inputs: [{ id: 'data', label: '数据（可多连拼接）', type: 'bytes', variadic: true }],
     outputs: [
       { id: 'digest', label: '摘要字节', type: 'bytes' },
       { id: 'hex', label: '摘要 Hex', type: 'string' },
@@ -82,7 +83,7 @@ export const cryptoNodes: NodeDefinition[] = [
     description: '基于 SHA-1 / SHA-256 的消息认证码（WebCrypto）。密钥支持 Hex、UTF-8 文本或 Base64 编码。',
     tags: ['hmac', 'mac', '认证', '签名', 'sha256', 'sha1'],
     icon: ShieldCheck,
-    inputs: [{ id: 'data', label: '消息数据', type: 'bytes' }],
+    inputs: [{ id: 'data', label: '消息数据（可多连拼接）', type: 'bytes', variadic: true }],
     outputs: [
       { id: 'mac', label: 'MAC 字节', type: 'bytes' },
       { id: 'hex', label: 'MAC Hex', type: 'string' },
