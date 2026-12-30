@@ -4,7 +4,6 @@ import type { FlowEdge, FlowNode, Params, VariableDef } from '../src/types';
 import { getNodeDef } from '../src/nodes/registry';
 import { executeGraph } from '../src/lib/engine';
 import { parseWorkflowYAML } from '../src/lib/yamlIO';
-import { bytesValue, numberValue } from '../src/lib/values';
 
 function n(id: string, typeId: string, params: Params = {}, x = 0, y = 0): FlowNode {
   const def = getNodeDef(typeId)!;

@@ -18,14 +18,14 @@ import {
 import type { FlowNode, Params, PortDef, PortValue } from '@/types';
 import { CATEGORY_MAP, TYPE_META } from '@/types';
 import { getNodeDef } from '@/nodes/registry';
-import { findPort, resolveInputs, resolveOutputs, type FieldDef, type NodeDefinition } from '@/nodes/types';
+import { resolveInputs, resolveOutputs, type FieldDef, type NodeDefinition } from '@/nodes/types';
 import { useAppStore } from '@/store';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/cn';
-import { formatValueDetailed, formatValueShort, valueTypeName } from '@/lib/values';
+import { formatValueDetailed, formatValueShort } from '@/lib/values';
 import { bytesToBase64 } from '@/lib/bytes';
 import { parseSubflowTypeId } from '@/lib/subflowRuntime';
 

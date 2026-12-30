@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { teaFamilyTransform } from '../src/lib/customCrypto';
 import { bytesToHex, utf8Encode } from '../src/lib/bytes';
-import { arrayValue, booleanValue, bytesValue, numberValue, stringValue } from '../src/lib/values';
+import { arrayValue, bytesValue, stringValue } from '../src/lib/values';
 import { executeGraph } from '../src/lib/engine';
 import type { FlowEdge, FlowNode } from '../src/types';
 import { getNodeDef } from '../src/nodes/registry';

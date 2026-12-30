@@ -16,10 +16,9 @@ import {
 import type { FlowNode, SubflowDef, SubflowPort, VariableDef, VariableScope, VariableType } from '@/types';
 import { CATEGORY_MAP, TYPE_META } from '@/types';
 import { getNodeDef } from '@/nodes/registry';
-import { findPort, resolveInputs, resolveOutputs } from '@/nodes/types';
+import { resolveInputs, resolveOutputs } from '@/nodes/types';
 import { mergedParams } from '@/lib/engine';
 import { formatValueShort } from '@/lib/values';
-import { variableTypeLabel } from '@/lib/variables';
 import { useAppStore, type ActiveModal } from '@/store';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
@@ -377,7 +376,6 @@ function SubflowsModal({ onClose }: { onClose: () => void }) {
   const deleteSubflow = useAppStore((s) => s.deleteSubflow);
   const enterSubflowEditor = useAppStore((s) => s.enterSubflowEditor);
   const openModal = useAppStore((s) => s.openModal);
-  const notify = useAppStore((s) => s.notify);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ name: string; description: string; inputs: SubflowPort[]; outputs: SubflowPort[] } | null>(null);
 

@@ -22,7 +22,7 @@ describe('拖线到空白处快速添加节点', () => {
       for (const c of candidates) {
         expect(seen.has(c.def.type), `重复候选 ${c.def.type}`).toBe(false);
         seen.add(c.def.type);
-        const ports = resolveInputs(c.def, { ...c.def.defaultParams });
+        const ports = resolveInputs(c.def, { ...c.def.defaultParams, ...(c.initialParams ?? {}) });
         const port = ports.find((p) => p.id === c.portId);
         expect(port, `${c.def.type} 端口 ${c.portId}`).toBeTruthy();
         expect(port!.type).toBe(c.portType);
@@ -61,7 +61,7 @@ describe('拖线到空白处快速添加节点', () => {
       const candidates = buildQuickAddCandidates('upstream', anchorType);
       expect(candidates.length).toBeGreaterThan(0);
       for (const c of candidates) {
-        const ports = resolveOutputs(c.def, { ...c.def.defaultParams });
+        const ports = resolveOutputs(c.def, { ...c.def.defaultParams, ...(c.initialParams ?? {}) });
         const port = ports.find((p) => p.id === c.portId);
         expect(port, `${c.def.type} 端口 ${c.portId}`).toBeTruthy();
         expect(port!.type).toBe(c.portType);

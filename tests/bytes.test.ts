@@ -66,15 +66,15 @@ describe('Hex / Base64 / 文本编码', () => {
     expect(() => utf16Decode(new Uint8Array([0x00]), 'little')).toThrow(/偶数/);
   });
 
-  it('GBK 编解码（内置映射表）', () => {
-    const gbk = gbkEncode('你好，世界！ABC');
+  it('GBK 编解码（内置映射表）', async () => {
+    const gbk = await gbkEncode('你好，世界！ABC');
     expect(bytesToHex(gbk)).toBe('C4E3BAC3A3ACCAC0BDE7A3A1414243');
-    expect(gbkDecode(gbk)).toBe('你好，世界！ABC');
-    expect(gbkEncode('€')).toEqual(new Uint8Array([0x80]));
-    expect(gbkDecode(new Uint8Array([0x80]))).toBe('€');
-    expect(() => gbkEncode('😀')).toThrow(/GBK 无法编码/);
-    expect(() => gbkDecode(new Uint8Array([0x81]))).toThrow(/GBK 解码失败/);
-    expect(() => gbkDecode(new Uint8Array([0x81, 0x20]))).toThrow(/后继字节/);
+    expect(await gbkDecode(gbk)).toBe('你好，世界！ABC');
+    expect(await gbkEncode('€')).toEqual(new Uint8Array([0x80]));
+    expect(await gbkDecode(new Uint8Array([0x80]))).toBe('€');
+    await expect(gbkEncode('😀')).rejects.toThrow(/GBK 无法编码/);
+    await expect(gbkDecode(new Uint8Array([0x81]))).rejects.toThrow(/GBK 解码失败/);
+    await expect(gbkDecode(new Uint8Array([0x81, 0x20]))).rejects.toThrow(/后继字节/);
   });
 });
 

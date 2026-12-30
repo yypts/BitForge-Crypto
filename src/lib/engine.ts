@@ -36,7 +36,7 @@ import {
 } from '../nodes/types';
 import { getNodeDef } from '../nodes/registry';
 import { buildSubflowNodeDef, parseSubflowTypeId } from './subflowRuntime';
-import { UserError, bytesToHex, concatBytes, parseBigIntFlexible, utf8Decode } from './bytes';
+import { UserError, bytesToHex, concatBytes, parseBigIntFlexible } from './bytes';
 import {
   arrayValue,
   bytesValue,

@@ -9,7 +9,7 @@ import {
   useReactFlow,
   type FinalConnectionState,
 } from '@xyflow/react';
-import { Boxes, MousePointer2, Play, Sparkles } from 'lucide-react';
+import { Boxes, MousePointer2, Sparkles } from 'lucide-react';
 import type { DataType, FlowEdge, FlowNode } from '@/types';
 import { CATEGORY_MAP, TYPE_META } from '@/types';
 import { getNodeDef } from '@/nodes/registry';
@@ -23,7 +23,6 @@ import { DataEdge } from '@/components/DataEdge';
 import { QuickAddMenu } from '@/components/QuickAddMenu';
 import { DND_NODE_MIME } from '@/components/Sidebar';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/cn';
 
 const nodeTypes = { forge: ForgeNode };
 const edgeTypes = { data: DataEdge };

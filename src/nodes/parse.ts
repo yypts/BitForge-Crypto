@@ -1,4 +1,4 @@
-import { AlignJustify, Braces, FileCode2, ListFilter, MapPin, Split } from 'lucide-react';
+import { AlignJustify, Braces, ListFilter, MapPin, Split } from 'lucide-react';
 import type { NodeDefinition, RunContext } from './types';
 import { fieldNumber, fieldString, requireInt, selectOptions } from './types';
 import type { Params, PortDef } from '../types';
@@ -13,7 +13,7 @@ import {
   parseBigIntFlexible,
   utf8Decode,
 } from '../lib/bytes';
-import { arrayValue, booleanValue, bytesValue, formatValueShort, getBytesInput, numberValue, stringValue, valueToBigInt } from '../lib/values';
+import { arrayValue, bytesValue, getBytesInput, numberValue, stringValue, valueToBigInt } from '../lib/values';
 
 function sliceOutputs(params: Params): PortDef[] {
   const raw = Number(fieldString(params, 'count', '4'));

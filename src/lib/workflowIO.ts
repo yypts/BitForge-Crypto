@@ -458,7 +458,7 @@ function parseVariablesArray(raw: unknown, ctx: ParseCtx): VariableDef[] {
       }
       ctx.error(`第 ${i + 1} 个变量定义必须是对象`);
     }
-    let name = typeof item.name === 'string' ? item.name.trim() : '';
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
     if (!name) {
       if (ctx.lenient) {
         ctx.warn(`第 ${i + 1} 个变量定义缺少变量名，已跳过`);
@@ -482,7 +482,7 @@ function parseVariablesArray(raw: unknown, ctx: ParseCtx): VariableDef[] {
         ctx.error(`变量 “${name}” 的 type 不受支持：${String(item.type ?? '空')}（可选 string / number / bytes / boolean）`);
       }
     }
-    let scope: VariableScope = item.scope === 'local' ? 'local' : 'global';
+    const scope: VariableScope = item.scope === 'local' ? 'local' : 'global';
     if (item.scope !== undefined && item.scope !== 'global' && item.scope !== 'local') {
       if (ctx.lenient) ctx.warn(`变量 “${name}” 的 scope “${String(item.scope)}” 不受支持，已按 global 处理`);
       else ctx.error(`变量 “${name}” 的 scope 只能是 global 或 local`);

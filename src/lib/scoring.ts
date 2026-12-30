@@ -115,7 +115,6 @@ export function wordFeatureScore(data: Uint8Array): { score: number; hits: strin
   let spaces = 0;
   let letters = 0;
   let upper = 0;
-  let lower = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c === 32 || c === 9 || c === 10 || c === 13) spaces++;
@@ -124,7 +123,6 @@ export function wordFeatureScore(data: Uint8Array): { score: number; hits: strin
       upper++;
     } else if (c >= 97 && c <= 122) {
       letters++;
-      lower++;
     }
   }
   const spaceRatio = spaces / text.length;

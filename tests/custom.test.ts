@@ -20,8 +20,8 @@ import {
   shannonEntropy,
   wordFeatureScore,
 } from '../src/lib/scoring';
-import { bytesToHex, utf8Encode } from '../src/lib/bytes';
-import { bytesValue, numberValue, stringValue } from '../src/lib/values';
+import { utf8Encode } from '../src/lib/bytes';
+import { bytesValue } from '../src/lib/values';
 import { hx, hex, runDirect } from './new-helpers';
 
 const text = (s: string) => utf8Encode(s);

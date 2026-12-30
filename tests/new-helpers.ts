@@ -2,7 +2,7 @@ import { getNodeDef } from '../src/nodes/registry';
 import type { Params, PortValue, VariableScope } from '../src/types';
 
 export const hx = (s: string) => {
-  const clean = s.replace(/0x/gi, '').replace(/[\s_,:;\-]/g, '');
+  const clean = s.replace(/0x/gi, '').replace(/[\s_,:;-]/g, '');
   const p = clean.length % 2 ? '0' + clean : clean;
   const out = new Uint8Array(p.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(p.slice(i * 2, i * 2 + 2), 16);

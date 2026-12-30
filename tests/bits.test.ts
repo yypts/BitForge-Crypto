@@ -22,7 +22,6 @@ import { bytesToHex, hexToBytes } from '../src/lib/bytes';
 
 const h = (s: string) => hexToBytes(s, { padOdd: true });
 const out = (b: Uint8Array) => bytesToHex(b, true, ' ');
-const roundtrip = (r: { bytes: Uint8Array }) => out(r.bytes);
 
 describe('位运算核心（任意长度字节数组）', () => {
   it('左移 << 保持长度并丢弃溢出的高位', () => {
@@ -80,7 +79,7 @@ describe('位运算核心（任意长度字节数组）', () => {
     expect(out(bitwiseNot(h('0F')).bytes)).toBe('F0');
     expect(out(bitwiseNot(h('00 00 00')).bytes)).toBe('FF FF FF');
     const andRes = bitwiseBinary(h('0F'), h('12 34'), 'and');
-    expect(bytesToHex(andRes.meta?.highlightMask!)).toBe('1234');
+    expect(bytesToHex(andRes.meta?.highlightMask ?? new Uint8Array())).toBe('1234');
   });
 
   it('位提取与多段提取', () => {
@@ -99,7 +98,7 @@ describe('位运算核心（任意长度字节数组）', () => {
     const r = multiExtractBits(h('12 34 56'), [{ start: 0, length: 4 }, { start: 8, length: 4 }, { start: 16, length: 4 }]);
     // 12 位结果按说明右侧补 4 个 0 至字节对齐：0x642 << 4 = 0x6420
     expect(out(r.bytes)).toBe('64 20');
-    expect(bytesToHex(r.meta?.highlightMask!)).toBe('FFF0');
+    expect(bytesToHex(r.meta?.highlightMask ?? new Uint8Array())).toBe('FFF0');
     // 起始位不在字节边界 + 超出位宽
     // 5 位 0b00110 右侧补 3 个 0 至字节对齐 → 0b00110000 = 0x30
     expect(out(multiExtractBits(h('1234'), [{ start: 3, length: 5 }]).bytes)).toBe('30');

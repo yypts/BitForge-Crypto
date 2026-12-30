@@ -428,7 +428,7 @@ describe('流程控制与分析节点', () => {
     expect(numOut(ne.out.equal)).toBe(0);
     expect(strOut(ne.out.detail)).toContain('首个差异在偏移 1');
     expect(hex(bytesOut(ne.out.mask))).toBe('00 01');
-    expect(ne.out.mask?.kind === 'bytes' && bytesToHex(ne.out.mask.meta?.highlightMask!)).toBe('0001');
+    expect(ne.out.mask?.kind === 'bytes' && bytesToHex(ne.out.mask.meta?.highlightMask ?? new Uint8Array())).toBe('0001');
     expect(numOut((await run('compare', {}, { a: numberValue(5n), b: b('05') })).out.equal)).toBe(1);
     expect(numOut((await run('compare', {}, { a: stringValue('abc'), b: bytesValue(utf8Encode('abc')) })).out.equal)).toBe(1);
     expect(numOut((await run('compare', {}, { a: stringValue('abc'), b: stringValue('abd') })).out.equal)).toBe(0);

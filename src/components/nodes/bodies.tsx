@@ -224,7 +224,6 @@ export function FreqBody({ bytes }: { bytes: Uint8Array }) {
 /* 差分对比主体                                                         */
 /* ------------------------------------------------------------------ */
 
-const DIFF_PER_ROW = 13;
 const DIFF_MAX_SHOWN = 52;
 
 export function DiffBody({ a, b }: { a: PortValue | undefined; b: PortValue | undefined }) {
