@@ -22,7 +22,33 @@ function Shell() {
 
   // 全局快捷键
   useEffect(() => {
+    // 若开启了本地自动保存且存在缓存，启动时静默恢复
+    try {
+      const store = useAppStore.getState();
+      if (store.autosaveEnabled) {
+        const cached = localStorage.getItem('bitforge:autosave-workflow');
+        if (cached) {
+          store.importWorkflow(cached);
+          store.markSaved();
+          store.notify('info', '已从本地自动保存恢复上次的工作流');
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (useAppStore.getState().hasUnsavedChanges) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useAppStore.getState().modal !== null) return;
       // 删除选中节点 / 连线（自行处理，保证一次撤销即可恢复整个删除操作）
       if ((e.key === 'Delete' || e.key === 'Backspace') && !isTypingTarget(e.target)) {
         const activeEl = document.activeElement;
@@ -54,6 +80,9 @@ function Shell() {
         e.preventDefault();
         store.redo();
       } else if (key === 'c') {
+        const selText = window.getSelection()?.toString() ?? '';
+        if (selText.length > 0) return;
+        if (!store.nodes.some((n) => n.selected)) return;
         e.preventDefault();
         store.copySelected();
       } else if (key === 'v') {

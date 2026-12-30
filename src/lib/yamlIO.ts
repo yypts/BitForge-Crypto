@@ -1,15 +1,16 @@
 /** 工作流 YAML 导入 / 导出（比 JSON 更易读、易手动修改；容错导入并返回警告） */
 import { parseDocument, stringify } from 'yaml';
 import type { FlowEdge, FlowNode, SubflowDef, VariableDef } from '../types';
-import { buildWorkflowFile, parseWorkflowData, type ParsedWorkflow } from './workflowIO';
+import { buildWorkflowFile, parseWorkflowData, type ExportOptions, type ParsedWorkflow } from './workflowIO';
 
 export function workflowToYAML(
   nodes: FlowNode[],
   edges: FlowEdge[],
   variables: VariableDef[] = [],
   subflows: SubflowDef[] = [],
+  options: ExportOptions = {},
 ): string {
-  const file = buildWorkflowFile(nodes, edges, variables, subflows);
+  const file = buildWorkflowFile(nodes, edges, variables, subflows, options);
   const header = '# BitForge Crypto 工作流（YAML 格式）\n# 可手动编辑节点、参数、连线、变量定义与子工作流；导入时会进行校验并对缺失的非关键字段给出警告。\n';
   return (
     header +

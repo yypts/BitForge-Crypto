@@ -26,6 +26,7 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/cn';
 import { formatValueDetailed, formatValueShort, valueTypeName } from '@/lib/values';
+import { bytesToBase64 } from '@/lib/bytes';
 import { parseSubflowTypeId } from '@/lib/subflowRuntime';
 
 /* ------------------------------------------------------------------ */
@@ -37,20 +38,39 @@ function FieldControl({
   def,
   field,
   params,
+  overridden,
   onChange,
 }: {
   nodeId: string;
   def: NodeDefinition;
   field: FieldDef;
   params: Params;
+  overridden?: boolean;
   onChange: (key: string, value: string | number | boolean) => void;
 }) {
   const subflows = useAppStore((st) => st.subflows);
+  const variables = useAppStore((st) => st.variables);
   const subflowRevision = useAppStore((st) => st.subflowRevision);
   void subflowRevision;
   const id = `field-${nodeId}-${field.key}`;
   const raw = params[field.key] ?? def.defaultParams[field.key] ?? '';
-  const label = <label htmlFor={id} className="block text-[11px] font-medium leading-snug text-slate-300">{field.label}</label>;
+  const isVarNameField =
+    (field.key === 'name' && def.type.startsWith('var-')) || field.key === 'whileVariable';
+  const varListId = isVarNameField ? `varlist-${nodeId}-${field.key}` : undefined;
+  const label = (
+    <div className="flex items-center justify-between gap-2">
+      <label htmlFor={id} className="block text-[11px] font-medium leading-snug text-slate-300">
+        {field.label}
+      </label>
+      {overridden ? (
+        <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-300">
+          端口覆盖中
+        </span>
+      ) : field.connectable ? (
+        <span className="text-[9px] text-slate-500">可连线</span>
+      ) : null}
+    </div>
+  );
   const hint = field.hint ? <div className="mt-1 text-[10px] leading-relaxed text-slate-500">{field.hint}</div> : null;
 
   if (field.kind === 'toggle') {
@@ -117,16 +137,26 @@ function FieldControl({
           }}
         />
       ) : (
-        <Input
-          id={id}
+        <>
+          <Input
+            id={id}
+            list={varListId}
           type="text"
           value={String(raw)}
           placeholder={field.placeholder}
           spellCheck={false}
           autoComplete="off"
           className={cn(field.mono && 'mono text-[11px]')}
-          onChange={(e) => onChange(field.key, e.target.value)}
-        />
+            onChange={(e) => onChange(field.key, e.target.value)}
+          />
+          {varListId && variables.length > 0 && (
+            <datalist id={varListId}>
+              {Array.from(new Set(variables.map((v) => v.name))).map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          )}
+        </>
       )}
       {hint}
     </div>
@@ -218,7 +248,7 @@ function EmptyInspector() {
           <MousePointerClick className="h-3.5 w-3.5 text-cyan-300" /> 选择一个节点以配置参数
         </div>
         <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
-          点击画布中的节点，这里会显示它的参数表单、输入输出端口与最近一次运行结果。修改任意参数或连线后，开启自动运行时会实时重新执行下游节点。
+          点击画布中的节点，这里会显示它的参数表单、输入输出端口与最近一次运行结果。修改任意参数或连线后，开启自动运行时会实时重新执行整个工作流。
         </p>
       </div>
       <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
@@ -232,7 +262,7 @@ function EmptyInspector() {
             ['Ctrl / ⌘ + Z', '撤销（Shift + Z 或 Ctrl + Y 重做）'],
             ['Delete / Backspace', '删除选中的节点或连线'],
             ['Ctrl / ⌘ + Enter', '立即运行整个工作流'],
-            ['Ctrl / ⌘ + 滚轮', '缩放画布（滚轮直接缩放）'],
+            ['滚轮', '缩放画布'],
           ].map(([k, v]) => (
             <div key={k} className="flex items-center justify-between gap-2">
               <span className="mono rounded border border-white/[0.07] bg-black/25 px-1.5 py-0.5 text-[10px] text-slate-300">{k}</span>
@@ -301,6 +331,7 @@ export function Inspector() {
   const needsRun = useAppStore((s) => s.needsRun);
   const running = useAppStore((s) => s.running);
   const updateParam = useAppStore((s) => s.updateParam);
+  const updateNodeLabel = useAppStore((s) => s.updateNodeLabel);
   const deleteNode = useAppStore((s) => s.deleteNode);
   const resumeBreakpoint = useAppStore((s) => s.resumeBreakpoint);
   const runProgress = useAppStore((s) => s.runProgress);
@@ -362,6 +393,68 @@ export function Inspector() {
                 </button>
               </div>
               <p className="text-[11px] leading-relaxed text-slate-400">{def.description}</p>
+
+              {/* 自定义节点名称 */}
+              <div className="space-y-1">
+                <label htmlFor={`node-label-${node.id}`} className="block text-[10px] font-medium text-slate-500">
+                  节点显示名称（可选）
+                </label>
+                <Input
+                  id={`node-label-${node.id}`}
+                  value={node.data.label ?? ''}
+                  placeholder={def.title}
+                  onChange={(e) => updateNodeLabel(node.id, e.target.value)}
+                />
+              </div>
+
+              {/* 二进制文件选择按钮 */}
+              {def.type === 'file-input' && (
+                <div className="rounded-xl border border-cyan-400/20 bg-cyan-400/[0.06] p-2.5">
+                  <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-cyan-400/30 bg-cyan-400/15 px-3 py-1.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-400/25">
+                    <span>选择本地二进制文件…</span>
+                    <input
+                      type="file"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        if (file.size > 8 * 1024 * 1024) {
+                          useAppStore.getState().notify('error', '文件超过 8 MB 限制');
+                          return;
+                        }
+                        const buf = new Uint8Array(await file.arrayBuffer());
+                        updateParam(node.id, 'fileName', file.name);
+                        updateParam(node.id, 'dataBase64', bytesToBase64(buf, false, true));
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {/* 输出显示原始字节下载 */}
+              {def.type === 'output-display' && rt?.inputs?.in?.kind === 'bytes' && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => {
+                    const bytes = rt.inputs?.in?.kind === 'bytes' ? rt.inputs.in.bytes : null;
+                    if (!bytes) return;
+                    const copy = new Uint8Array(bytes.length);
+                    copy.set(bytes);
+                    const blob = new Blob([copy], { type: 'application/octet-stream' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${(node.data.label || 'output').replace(/[^\w.-]/g, '_')}.bin`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  下载原始字节 (.bin)
+                </Button>
+              )}
 
               {/* 子工作流节点快捷操作 */}
               {def.category === 'subflow' && parseSubflowTypeId(def.type) && (

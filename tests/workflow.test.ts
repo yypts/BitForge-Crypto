@@ -29,15 +29,31 @@ describe('工作流 JSON 导出 / 导入', () => {
     }
   });
 
-  it('缺省参数会与节点默认值合并，未知的旧参数会被忽略', () => {
+  it('缺省参数会与节点默认值合并，JSON 严格模式拒绝未知参数与非法枚举', () => {
     const text = JSON.stringify({
+      app: 'BitForge Crypto',
+      version: 1,
+      nodes: [{ id: 'a', typeId: 'bit-extract', position: { x: 1, y: 2 }, params: { start: 8 } }],
+      edges: [],
+    });
+    const { nodes } = parseWorkflowJSON(text);
+    expect(nodes[0].data.params).toEqual({ start: 8, length: 8 });
+
+    const withUnknown = JSON.stringify({
       app: 'BitForge Crypto',
       version: 1,
       nodes: [{ id: 'a', typeId: 'bit-extract', position: { x: 1, y: 2 }, params: { start: 8, legacy: 'x' } }],
       edges: [],
     });
-    const { nodes } = parseWorkflowJSON(text);
-    expect(nodes[0].data.params).toEqual({ start: 8, length: 8 });
+    expect(() => parseWorkflowJSON(withUnknown)).toThrow(/未知参数/);
+
+    const withBadEnum = JSON.stringify({
+      app: 'BitForge Crypto',
+      version: 1,
+      nodes: [{ id: 'aes', typeId: 'aes-crypt', position: { x: 0, y: 0 }, params: { direction: 'decypt' } }],
+      edges: [],
+    });
+    expect(() => parseWorkflowJSON(withBadEnum)).toThrow(/不在允许选项中/);
   });
 
   it('拒绝结构非法、未知类型与重复 id', () => {

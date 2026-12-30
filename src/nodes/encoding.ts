@@ -543,7 +543,16 @@ export const encodingNodes: NodeDefinition[] = [
       }
       const hex = (r < 0n ? '-0x' : '0x') + (r < 0n ? -r : r).toString(16).toUpperCase();
       ctx.log(`${a.toString()} ${symbol} ${b.toString()} = ${r.toString()}（${hex}）`);
-      return { outputs: { result: numberValue(r), hex: stringValue(hex) }, notes: [`${a} ${symbol} ${b} = ${r}`] };
+      const wRaw = fieldString(ctx.params, 'byteWidth', 'auto');
+      const width = wRaw === 'auto' ? 'auto' : (Number(wRaw) as 1 | 2 | 4 | 8);
+      const endian = fieldString(ctx.params, 'endian', 'big') === 'little' ? 'little' : 'big';
+      let bytesOut: ReturnType<typeof bytesValue> | undefined;
+      try {
+        bytesOut = bytesValue(packNumberToBytes(r, { width, endian, signed: r < 0n }, '运算结果'));
+      } catch {
+        bytesOut = undefined;
+      }
+      return { outputs: { result: numberValue(r), bytes: bytesOut, hex: stringValue(hex) }, notes: [`${a} ${symbol} ${b} = ${r}`] };
     },
   },
   {

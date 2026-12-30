@@ -56,6 +56,9 @@ export function Toolbar() {
   const selectedCount = useAppStore((s) => s.nodes.filter((n) => n.selected).length);
   const editingSubflowId = useAppStore((s) => s.editingSubflowId);
   const toggleAutoRun = useAppStore((s) => s.toggleAutoRun);
+  const autosaveEnabled = useAppStore((s) => s.autosaveEnabled);
+  const toggleAutosave = useAppStore((s) => s.toggleAutosave);
+  const markSaved = useAppStore((s) => s.markSaved);
   const runNow = useAppStore((s) => s.runNow);
   const cancelRun = useAppStore((s) => s.cancelRun);
   const undo = useAppStore((s) => s.undo);
@@ -79,14 +82,14 @@ export function Toolbar() {
     return { nodes, edges, variables: st2.variables, subflows: st2.subflows };
   };
 
-  const handleExportJSON = () => {
+  const handleExportJSON = (stripKeys = false) => {
     const { nodes, edges, variables, subflows } = collectRootForExport();
     const json = workflowToJSON(nodes, edges, variables, subflows);
     downloadText(json, `bitforge-workflow-${timestamp()}.json`, 'application/json;charset=utf-8');
     notify('success', `已导出 JSON 工作流：${nodes.length} 个节点、${edges.length} 条连线、${variables.length} 个变量、${subflows.length} 个子工作流`);
   };
 
-  const handleExportYAML = () => {
+  const handleExportYAML = (stripKeys = false) => {
     const { nodes, edges, variables, subflows } = collectRootForExport();
     const yaml = workflowToYAML(nodes, edges, variables, subflows);
     downloadText(yaml, `bitforge-workflow-${timestamp()}.yaml`, 'application/yaml;charset=utf-8');
@@ -159,6 +162,20 @@ export function Toolbar() {
           <span className={cn('hidden text-[11px] font-medium sm:inline', autoRun ? 'text-cyan-200' : 'text-amber-200')}>{autoRun ? '自动运行' : '手动模式'}</span>
           <Switch checked={autoRun} onCheckedChange={toggleAutoRun} label="自动运行" />
         </div>
+        <button
+          type="button"
+          onClick={toggleAutosave}
+          className={cn(
+            'hidden h-9 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition xl:flex',
+            autosaveEnabled
+              ? 'border-emerald-400/35 bg-emerald-400/10 text-emerald-200'
+              : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:text-slate-200',
+          )}
+          title="本地自动保存（localStorage）：刷新不丢失工作流。注意：密钥与口令会以明文存储在本地浏览器中。"
+          data-testid="toggle-autosave"
+        >
+          <span>{autosaveEnabled ? '自动保存:开' : '自动保存:关'}</span>
+        </button>
         {running && (
           <Button size="sm" variant="danger" className="h-9 px-2.5" onClick={cancelRun} title="中断当前执行：长耗时爆破 / 循环会尽快停止，并保留已完成与已产生的部分结果" data-testid="cancel-run">
             <Square className="h-3 w-3 fill-current" /> 中断
@@ -231,11 +248,11 @@ export function Toolbar() {
           <Upload className="h-3.5 w-3.5" />
           <span className="hidden 2xl:inline">导入</span>
         </Button>
-        <Button variant="ghost" size="sm" className="h-9 px-2" onClick={handleExportJSON} disabled={nodeCount === 0 && !editing} title="导出为 JSON 工作流文件（包含变量定义与子工作流）" data-testid="export-json">
+        <Button variant="ghost" size="sm" className="h-9 px-2" onClick={(e) => handleExportJSON(e.shiftKey)} disabled={nodeCount === 0 && !editing} title="导出为 JSON 工作流文件（按住 Shift 点击可清空密钥/口令/盐/IV 后导出）" data-testid="export-json">
           <Download className="h-3.5 w-3.5" />
           <span className="hidden 2xl:inline">JSON</span>
         </Button>
-        <Button variant="ghost" size="sm" className="h-9 px-2" onClick={handleExportYAML} disabled={nodeCount === 0 && !editing} title="导出为 YAML 工作流文件（更易读、易手动修改；包含节点、参数、位置、连线、变量定义与子工作流）" data-testid="export-yaml">
+        <Button variant="ghost" size="sm" className="h-9 px-2" onClick={(e) => handleExportYAML(e.shiftKey)} disabled={nodeCount === 0 && !editing} title="导出为 YAML 工作流文件（按住 Shift 点击可清空密钥/口令/盐/IV 后导出）" data-testid="export-yaml">
           <FileText className="h-3.5 w-3.5" />
           <span className="hidden 2xl:inline">YAML</span>
         </Button>

@@ -14,7 +14,8 @@ import type {
 } from '../types';
 import { mergedParams } from './engine';
 import { getNodeDef } from '../nodes/registry';
-import { findPort, resolveInputs, resolveOutputs, type NodeDefinition } from '../nodes/types';
+import { UserError } from './bytes';
+import { findPort, needsCoercion, resolveInputs, resolveOutputs, typesCompatible, type NodeDefinition } from '../nodes/types';
 import { buildSubflowNodeDef, parseSubflowTypeId } from './subflowRuntime';
 import { isValidVariableName, parseTypedValue } from './variables';
 
@@ -90,12 +91,81 @@ function serializeEdge(e: FlowEdge): WorkflowFileEdge {
   };
 }
 
+const SENSITIVE_PARAM_KEYS = new Set(['key', 'password', 'salt', 'iv']);
+
+export interface ExportOptions {
+  /** 导出时清空密钥、口令、盐值、IV 等敏感参数 */
+  stripKeys?: boolean;
+  /** 导出前校验是否超出导入上限及是否存在失效连线（默认 true） */
+  validate?: boolean;
+}
+
+function stripNodeParams(params: Params): Params {
+  const out: Params = { ...params };
+  for (const k of Object.keys(out)) {
+    if (SENSITIVE_PARAM_KEYS.has(k) && typeof out[k] === 'string') {
+      out[k] = '';
+    }
+  }
+  return out;
+}
+
+function validateGraphForExport(
+  nodes: FlowNode[],
+  edges: FlowEdge[],
+  subflows: SubflowDef[],
+  scopeLabel = '',
+): void {
+  if (nodes.length > MAX_IMPORT_NODES) {
+    throw new UserError(`${scopeLabel}节点数量（${nodes.length}）超过导入上限（${MAX_IMPORT_NODES}），请拆分工作流后再导出`);
+  }
+  if (edges.length > MAX_IMPORT_EDGES) {
+    throw new UserError(`${scopeLabel}连线数量（${edges.length}）超过导入上限（${MAX_IMPORT_EDGES}），请精简连线后再导出`);
+  }
+  const subMap = new Map(subflows.map((s) => [s.id, s]));
+  const lookup = makeLookup(subMap);
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  for (const e of edges) {
+    const src = nodeMap.get(e.source);
+    const tgt = nodeMap.get(e.target);
+    if (!src || !tgt) continue;
+    const srcDef = lookup.resolve(src.data.typeId);
+    const tgtDef = lookup.resolve(tgt.data.typeId);
+    if (srcDef && e.sourceHandle) {
+      const sp = findPort(resolveOutputs(srcDef, { ...srcDef.defaultParams, ...src.data.params }), e.sourceHandle);
+      if (!sp) {
+        throw new UserError(`${scopeLabel}存在失效连线：节点「${src.data.label || srcDef.title}」不存在输出端口 “${e.sourceHandle}”，请清理后再导出`);
+      }
+    }
+    if (tgtDef && e.targetHandle) {
+      const tp = findPort(resolveInputs(tgtDef, { ...tgtDef.defaultParams, ...tgt.data.params }), e.targetHandle);
+      if (!tp) {
+        throw new UserError(`${scopeLabel}存在失效连线：节点「${tgt.data.label || tgtDef.title}」不存在输入端口 “${e.targetHandle}”，请清理后再导出`);
+      }
+    }
+  }
+}
+
 export function buildWorkflowFile(
   nodes: FlowNode[],
   edges: FlowEdge[],
   variables: VariableDef[] = [],
   subflows: SubflowDef[] = [],
+  options: ExportOptions = {},
 ): WorkflowFile {
+  if (options.validate !== false) {
+    if (subflows.length > MAX_IMPORT_SUBFLOWS) {
+      throw new UserError(`子工作流数量（${subflows.length}）超过导入上限（${MAX_IMPORT_SUBFLOWS}）`);
+    }
+    validateGraphForExport(nodes, edges, subflows);
+    for (const s of subflows) {
+      validateGraphForExport(s.nodes, s.edges, subflows, `子工作流「${s.name}」`);
+    }
+  }
+  const mapNode = (n: FlowNode) => {
+    const s = serializeNode(n);
+    return options.stripKeys ? { ...s, params: stripNodeParams(s.params) } : s;
+  };
   return {
     app: WORKFLOW_APP,
     version: WORKFLOW_VERSION,
@@ -109,16 +179,22 @@ export function buildWorkflowFile(
       outputs: s.outputs.map((p) => ({ ...p })),
       createdAt: s.createdAt,
       updatedAt: s.updatedAt,
-      nodes: s.nodes.map(serializeNode),
+      nodes: s.nodes.map(mapNode),
       edges: s.edges.map(serializeEdge),
     })),
-    nodes: nodes.map(serializeNode),
+    nodes: nodes.map(mapNode),
     edges: edges.map(serializeEdge),
   };
 }
 
-export function workflowToJSON(nodes: FlowNode[], edges: FlowEdge[], variables: VariableDef[] = [], subflows: SubflowDef[] = []): string {
-  return JSON.stringify(buildWorkflowFile(nodes, edges, variables, subflows), null, 2);
+export function workflowToJSON(
+  nodes: FlowNode[],
+  edges: FlowEdge[],
+  variables: VariableDef[] = [],
+  subflows: SubflowDef[] = [],
+  options: ExportOptions = {},
+): string {
+  return JSON.stringify(buildWorkflowFile(nodes, edges, variables, subflows, options), null, 2);
 }
 
 /* ------------------------------------------------------------------ */
@@ -146,14 +222,80 @@ function mergeAndValidateParams(def: NodeDefinition, raw: unknown, nodeId: strin
     return merged;
   }
   if (!isRecord(raw)) ctx.error(`节点 ${nodeId} 的 params 必须是对象`);
+  const fieldByKey = new Map(def.fields.map((f) => [f.key, f]));
   for (const [k, v] of Object.entries(raw)) {
-    if (!(k in def.defaultParams)) continue; // 忽略未知 / 旧版本遗留参数
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-      if (typeof v === 'number' && !Number.isFinite(v)) ctx.error(`节点 ${nodeId} 参数 ${k} 不是有限数值`);
-      merged[k] = v;
-    } else {
+    if (!(k in def.defaultParams)) {
+      if (ctx.lenient) {
+        ctx.warn(`节点 ${nodeId} 包含未知参数 “${k}”，已忽略`);
+        continue;
+      }
+      ctx.error(`节点 ${nodeId} 包含未知参数 “${k}”`);
+    }
+    if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') {
       ctx.error(`节点 ${nodeId} 参数 ${k} 的类型不受支持（仅支持字符串 / 数值 / 布尔）`);
     }
+    if (typeof v === 'number' && !Number.isFinite(v)) {
+      ctx.error(`节点 ${nodeId} 参数 ${k} 不是有限数值`);
+    }
+    const field = fieldByKey.get(k);
+    if (field) {
+      if (field.kind === 'select' && field.options && field.options.length > 0) {
+        const strVal = String(v);
+        const allowed = field.options.map((o) => o.value);
+        if (!allowed.includes(strVal)) {
+          const msg = `节点 ${nodeId} 参数 “${field.label}” (${k}) 的值 “${strVal}” 不在允许选项中（允许：${allowed.join(' / ')}）`;
+          if (ctx.lenient) {
+            ctx.warn(`${msg}，已回退为默认值`);
+            continue;
+          }
+          ctx.error(msg);
+        }
+        merged[k] = strVal;
+        continue;
+      }
+      if (field.kind === 'number') {
+        const num = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+        if (!Number.isFinite(num)) {
+          const msg = `节点 ${nodeId} 参数 “${field.label}” (${k}) 必须是数值（当前：${String(v)}）`;
+          if (ctx.lenient) {
+            ctx.warn(`${msg}，已回退为默认值`);
+            continue;
+          }
+          ctx.error(msg);
+        }
+        if (field.min !== undefined && num < field.min) {
+          const msg = `节点 ${nodeId} 参数 “${field.label}” (${k}) 值 ${num} 小于最小值 ${field.min}`;
+          if (ctx.lenient) {
+            ctx.warn(`${msg}，已回退为默认值`);
+            continue;
+          }
+          ctx.error(msg);
+        }
+        if (field.max !== undefined && num > field.max) {
+          const msg = `节点 ${nodeId} 参数 “${field.label}” (${k}) 值 ${num} 大于最大值 ${field.max}`;
+          if (ctx.lenient) {
+            ctx.warn(`${msg}，已回退为默认值`);
+            continue;
+          }
+          ctx.error(msg);
+        }
+        merged[k] = num;
+        continue;
+      }
+      if (field.kind === 'toggle') {
+        if (typeof v !== 'boolean') {
+          const msg = `节点 ${nodeId} 参数 “${field.label}” (${k}) 必须是布尔值（当前：${String(v)}）`;
+          if (ctx.lenient) {
+            ctx.warn(`${msg}，已回退为默认值`);
+            continue;
+          }
+          ctx.error(msg);
+        }
+        merged[k] = v;
+        continue;
+      }
+    }
+    merged[k] = v;
   }
   return merged;
 }
@@ -265,17 +407,33 @@ function parseEdgesArray(rawEdges: unknown, nodes: FlowNode[], lookup: DefLookup
     const tgtPort = findPort(tgtPorts, targetHandle);
     if (!srcPort) ctx.error(`${scopeLabel}第 ${i + 1} 条连线引用了不存在的输出端口：${srcDef.title}.${sourceHandle}`);
     if (!tgtPort) ctx.error(`${scopeLabel}第 ${i + 1} 条连线引用了不存在的输入端口：${tgtDef.title}.${targetHandle}`);
-    const compatible = srcPort.type === 'any' || tgtPort.type === 'any' || srcPort.type === tgtPort.type;
-    if (!compatible) {
+    if (!typesCompatible(srcPort.type, tgtPort.type)) {
       ctx.error(`${scopeLabel}第 ${i + 1} 条连线类型不匹配（${srcDef.title}.${srcPort.label} → ${tgtDef.title}.${tgtPort.label}）`);
     }
     const inputKey = `${target}\u0000${targetHandle}`;
-    if (usedInputs.has(inputKey)) ctx.error(`${scopeLabel}输入端口被多条连线占用：${tgtDef.title}「${tgtPort.label}」`);
-    usedInputs.add(inputKey);
-    let edgeId = typeof raw.id === 'string' && raw.id.trim() !== '' ? raw.id.trim() : `edge-${i + 1}`;
-    if (seenEdgeIds.has(edgeId)) edgeId = `${edgeId}-${i + 1}`;
+    if (!tgtPort.variadic) {
+      if (usedInputs.has(inputKey)) ctx.error(`${scopeLabel}输入端口被多条连线占用：${tgtDef.title}「${tgtPort.label}」`);
+      usedInputs.add(inputKey);
+    }
+    const baseEdgeId = typeof raw.id === 'string' && raw.id.trim() !== '' ? raw.id.trim() : `edge-${i + 1}`;
+    let edgeId = baseEdgeId;
+    let suffix = i + 1;
+    while (seenEdgeIds.has(edgeId)) {
+      edgeId = `${baseEdgeId}-${suffix}`;
+      suffix++;
+    }
     seenEdgeIds.add(edgeId);
-    edges.push({ id: edgeId, source, sourceHandle, target, targetHandle, type: 'data', data: { dataType: srcPort.type } });
+    const coerced = needsCoercion(srcPort.type, tgtPort.type);
+    const edgeData: Record<string, unknown> = { dataType: srcPort.type };
+    if (coerced) {
+      edgeData.coerced = true;
+      edgeData.sourceType = srcPort.type;
+      edgeData.targetType = tgtPort.type;
+      if (srcPort.type === 'number' && tgtPort.type === 'bytes') {
+        edgeData.coercion = { width: 1, endian: 'big', signed: false };
+      }
+    }
+    edges.push({ id: edgeId, source, sourceHandle, target, targetHandle, type: 'data', data: edgeData });
   }
   return edges;
 }

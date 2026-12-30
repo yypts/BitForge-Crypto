@@ -22,10 +22,12 @@ import type {
   ToastItem,
   VariableDef,
 } from './types';
-import { checkConnection, executeGraph, mergedParams, portTypeLabel } from './lib/engine';
+import { checkConnection,
+  edgeDataForConnection, executeGraph, mergedParams, portTypeLabel } from './lib/engine';
 import { getNodeDef } from './nodes/registry';
 import { findPort, resolveInputs, resolveOutputs } from './nodes/types';
 import { parseWorkflowJSON } from './lib/workflowIO';
+import { workflowToJSON } from './lib/workflowIO';
 import { parseWorkflowYAML } from './lib/yamlIO';
 import { syncSubflowRegistry, subflowTypeId } from './lib/subflowRuntime';
 import { isValidVariableName, parseTypedValue } from './lib/variables';
@@ -54,6 +56,7 @@ export interface FocusRequest {
 
 /** 拖拽连线释放到空白处后，快速添加节点并自动连线的请求 */
 export interface QuickAddLink {
+  initialParams?: Params;
   /** downstream：新节点接在锚点输出之后；upstream：新节点接在锚点输入之前 */
   direction: 'downstream' | 'upstream';
   anchorNodeId: string;
@@ -202,6 +205,7 @@ function deriveSubflowPorts(selectedIds: Set<string>, nodes: FlowNode[], edges: 
   const outputBySource = new Map<string, string>();
   let inIdx = 0;
   let outIdx = 0;
+  const inputByExternalSource = new Map<string, SubflowPort>();
   for (const node of nodes) {
     if (!selectedIds.has(node.id)) continue;
     const def = getNodeDef(node.data.typeId);
@@ -212,7 +216,30 @@ function deriveSubflowPorts(selectedIds: Set<string>, nodes: FlowNode[], edges: 
       const incoming = edges.find((e) => e.target === node.id && (e.targetHandle ?? null) === port.id);
       const externalIncoming = Boolean(incoming && !selectedIds.has(incoming.source));
       const unconnectedRequired = !incoming && !port.optional;
-      if (externalIncoming || unconnectedRequired) {
+      if (externalIncoming && incoming) {
+        const srcKey = `${incoming.source}\u0000${incoming.sourceHandle ?? 'out'}\u0000${port.type}`;
+        const existing = inputByExternalSource.get(srcKey);
+        if (existing) {
+          existing.internalTargets = existing.internalTargets ?? [
+            { nodeId: existing.internalNodeId, handle: existing.internalHandle },
+          ];
+          existing.internalTargets.push({ nodeId: node.id, handle: port.id });
+          inputByTarget.set(`${node.id}\u0000${port.id}`, existing.id);
+          continue;
+        }
+        inIdx++;
+        const id = `in${inIdx}`;
+        const sp: SubflowPort = {
+          id,
+          label: shortLabel(`${nodeTitle}·${port.label}`),
+          type: port.type,
+          internalNodeId: node.id,
+          internalHandle: port.id,
+        };
+        inputs.push(sp);
+        inputByExternalSource.set(srcKey, sp);
+        inputByTarget.set(`${node.id}\u0000${port.id}`, id);
+      } else if (unconnectedRequired) {
         inIdx++;
         const id = `in${inIdx}`;
         inputs.push({ id, label: shortLabel(`${nodeTitle}·${port.label}`), type: port.type, internalNodeId: node.id, internalHandle: port.id });
@@ -255,6 +282,8 @@ export interface AppState {
   logs: LogEntry[];
   summary: RunSummary | null;
   autoRun: boolean;
+  autosaveEnabled: boolean;
+  hasUnsavedChanges: boolean;
   running: boolean;
   needsRun: boolean;
   past: GraphSnapshot[];
@@ -285,11 +314,14 @@ export interface AppState {
   runNow: () => Promise<void>;
   cancelRun: () => void;
   toggleAutoRun: () => void;
+  toggleAutosave: () => void;
+  markSaved: () => void;
 
   addNode: (typeId: string, position: { x: number; y: number }) => void;
   /** 拖线到空白处后：原子地创建节点并连接到锚点端口（单步可撤销） */
   quickAddNode: (typeId: string, link: QuickAddLink) => boolean;
   updateParam: (nodeId: string, key: string, value: string | number | boolean) => void;
+  updateNodeLabel: (nodeId: string, label: string) => void;
   applyNodesChange: (changes: NodeChange<FlowNode>[]) => void;
   applyEdgesChange: (changes: EdgeChange<FlowEdge>[]) => void;
   connect: (connection: Connection) => boolean;
@@ -338,6 +370,25 @@ const initialGraph = getExampleWorkflow(DEFAULT_EXAMPLE_ID).build();
 export const useAppStore = create<AppState>((set, get) => {
   const snapshotNow = (): GraphSnapshot => makeSnapshot(get().nodes, get().edges, get().variables, get().subflows);
 
+  let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleAutosave = () => {
+    if (!get().autosaveEnabled) return;
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      const s = get();
+      if (!s.autosaveEnabled || s.editingSubflowId !== null) return;
+      try {
+        localStorage.setItem(
+          'bitforge:autosave-workflow',
+          workflowToJSON(s.nodes, s.edges, s.variables, s.subflows, { validate: false }),
+        );
+      } catch {
+        /* ignore */
+      }
+    }, 600);
+  };
+
   const clearRunTimer = () => {
     if (runTimer) {
       clearTimeout(runTimer);
@@ -362,6 +413,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
   /** 图结构 / 参数 / 变量 / 子工作流定义发生变化：中止在途运行、标记待运行，并在自动运行模式下防抖重跑 */
   const invalidate = (delay = 120) => {
+    set({ hasUnsavedChanges: true });
+    scheduleAutosave();
     runSeq += 1; // 让在途的旧运行结果失效
     abortActive();
     set({ needsRun: true, resumed: [], running: false, runProgress: null });
@@ -447,6 +500,10 @@ export const useAppStore = create<AppState>((set, get) => {
     logs: [],
     summary: null,
     autoRun: true,
+    autosaveEnabled: (() => {
+      try { return typeof localStorage !== 'undefined' && localStorage.getItem('bitforge:autosave-enabled') === '1'; } catch { return false; }
+    })(),
+    hasUnsavedChanges: false,
     running: false,
     needsRun: true,
     past: [],
@@ -528,9 +585,39 @@ export const useAppStore = create<AppState>((set, get) => {
 
     toggleAutoRun: () => {
       const next = !get().autoRun;
+      if (!next) clearRunTimer();
       set({ autoRun: next });
       if (next && get().needsRun) scheduleRun(60);
     },
+
+    toggleAutosave: () => {
+      const next = !get().autosaveEnabled;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('bitforge:autosave-enabled', next ? '1' : '0');
+          if (!next) localStorage.removeItem('bitforge:autosave-workflow');
+        }
+      } catch {
+        /* ignore storage quota/privacy errors */
+      }
+      set({ autosaveEnabled: next });
+      if (next) {
+        try {
+          const s = get();
+          localStorage.setItem(
+            'bitforge:autosave-workflow',
+            workflowToJSON(s.nodes, s.edges, s.variables, s.subflows, { validate: false }),
+          );
+        } catch {
+          /* ignore */
+        }
+        get().notify('warning', '已开启本地自动保存（注意：节点中的密钥/口令会以明文保存在浏览器 localStorage，请勿在公共设备上开启）');
+      } else {
+        get().notify('info', '已关闭本地自动保存并清除本地缓存');
+      }
+    },
+
+    markSaved: () => set({ hasUnsavedChanges: false }),
 
     addNode: (typeId, position) => {
       const def = getNodeDef(typeId);
@@ -574,7 +661,7 @@ export const useAppStore = create<AppState>((set, get) => {
         id: newId,
         type: 'forge',
         position,
-        data: { typeId, params: { ...def.defaultParams } },
+        data: { typeId, params: { ...def.defaultParams, ...(link.initialParams ?? {}) } },
         selected: true,
       };
       const nodes = [...state.nodes.map((n) => (n.selected ? { ...n, selected: false } : n)), node];
@@ -601,7 +688,7 @@ export const useAppStore = create<AppState>((set, get) => {
         sourceHandle: connection.sourceHandle ?? null,
         targetHandle: connection.targetHandle ?? null,
         type: 'data',
-        data: { dataType: check.sourceType },
+        data: edgeDataForConnection(check),
       };
       commitHistory(before, { nodes, edges: [...clearSelectedEdges(baseEdges), edge] });
       invalidate(90);
@@ -627,13 +714,52 @@ export const useAppStore = create<AppState>((set, get) => {
       } else {
         lastParamEdit.at = now;
       }
+      const nextParams = { ...target.data.params, [key]: value } as Params;
+      const nodes = nodesNow.map((n) =>
+        n.id === nodeId ? { ...n, data: { ...n.data, params: nextParams } } : n,
+      );
+      const def = getNodeDef(target.data.typeId);
+      let nextEdges = get().edges;
+      if (def) {
+        const merged = mergedParams(def, nextParams);
+        const validIn = new Set(resolveInputs(def, merged).map((p) => p.id));
+        const validOut = new Set(resolveOutputs(def, merged).map((p) => p.id));
+        const removed: string[] = [];
+        nextEdges = nextEdges.filter((e) => {
+          if (e.target === nodeId && e.targetHandle && !validIn.has(e.targetHandle)) {
+            removed.push(`输入端口 “${e.targetHandle}”`);
+            return false;
+          }
+          if (e.source === nodeId && e.sourceHandle && !validOut.has(e.sourceHandle)) {
+            removed.push(`输出端口 “${e.sourceHandle}”`);
+            return false;
+          }
+          return true;
+        });
+        if (removed.length > 0) {
+          get().notify('warning', `参数变更移除了 ${removed.join('、')}，已自动断开 ${removed.length} 条失效连线`);
+        }
+      }
+      set({ nodes, edges: nextEdges });
+      invalidate(140);
+    },
+
+    updateNodeLabel: (nodeId, label) => {
+      const nodesNow = get().nodes;
+      const target = nodesNow.find((n) => n.id === nodeId);
+      if (!target) return;
+      const trimmed = label.trim();
+      const current = target.data.label ?? '';
+      if (trimmed === current) return;
+      const before = snapshotNow();
       const nodes = nodesNow.map((n) =>
         n.id === nodeId
-          ? { ...n, data: { ...n.data, params: { ...n.data.params, [key]: value } as Params } }
+          ? { ...n, data: { ...n.data, label: trimmed || undefined } }
           : n,
       );
-      set({ nodes });
-      invalidate(140);
+      commitHistory(before, { nodes });
+      set({ hasUnsavedChanges: true });
+      scheduleAutosave();
     },
 
     applyNodesChange: (changes) => {
@@ -650,6 +776,17 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       const nodes = applyNodeChanges(changes, get().nodes);
       set({ nodes });
+      const dragFinished = changes.some((c) => c.type === 'position' && c.dragging === false);
+      if (dragFinished) {
+        const hasVarWriters = nodes.some((n) => {
+          const d = getNodeDef(n.data.typeId);
+          return Boolean(d?.varWrites && d.varWrites(mergedParams(d, n.data.params)).length > 0);
+        });
+        if (hasVarWriters) {
+          set({ needsRun: true, hasUnsavedChanges: true });
+          scheduleAutosave();
+        }
+      }
     },
 
     applyEdgesChange: (changes) => {
@@ -1156,14 +1293,22 @@ export const useAppStore = create<AppState>((set, get) => {
       const stack = [...state.editorStack];
       const frame = stack.pop();
       let patch: Partial<AppState>;
+      const syncedSubflows = cloneSubflows(newSubflows);
+      const syncHistory = (snaps: typeof state.past) =>
+        snaps.map((snap) => ({ ...snap, subflows: cloneSubflows(syncedSubflows) }));
+      const syncedStack = stack.map((f) => ({
+        ...f,
+        past: syncHistory(f.past),
+        future: syncHistory(f.future),
+      }));
       if (frame) {
         patch = {
-          editorStack: stack,
+          editorStack: syncedStack,
           editingSubflowId: frame.editingSubflowId,
           nodes: frame.nodes.map(cloneNode),
           edges: frame.edges.map(cloneEdge),
-          past: frame.past,
-          future: frame.future,
+          past: syncHistory(frame.past),
+          future: syncHistory(frame.future),
           runtime: frame.runtime,
           logs: frame.logs,
           summary: frame.summary,
