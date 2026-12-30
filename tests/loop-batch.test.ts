@@ -196,13 +196,12 @@ describe('n8n 风格循环批次（主画布循环）', () => {
     expect(r2.runtime.loop.error).toContain('循环体为空');
     expect(r2.runtime.out.status).toBe('skipped');
 
-    // 循环体节点输入来自循环体外“有上游依赖”的节点：直接给出明确引擎错误
-    // （无输入源节点如常量 / 变量读取会自动纳入循环体；带输入的链路上游节点则必须移入循环体或经循环端口传入）
+    // 循环体节点输入来自循环体外“有上游依赖”的预计算节点：支持只读捕获注入
     const nodes3 = [
       n('src', 'text-input', { mode: 'hex', value: 'AA' }),
       n('srcConst', 'text-input', { mode: 'hex', value: '0F' }),
       n('prep', 'debug-print', { label: '外部预处理' }),
-      n('loop', 'loop-batch', {}),
+      n('loop', 'loop-batch', { doneMode: 'concat' }),
       n('andNode', 'bit-and', {}),
     ];
     const edges3 = [
@@ -212,7 +211,12 @@ describe('n8n 风格循环批次（主画布循环）', () => {
       e('e4', 'loop', 'loop', 'andNode', 'a'),
       e('e5', 'andNode', 'out', 'loop', 'loop'),
     ];
-    await expect(executeGraph(nodes3, edges3)).rejects.toThrow(/输入来自循环体外节点/);
+    const r3 = await executeGraph(nodes3, edges3);
+    expect(r3.runtime.loop.status).toBe('ok');
+    expect(r3.runtime.loop.outputs?.done?.kind).toBe('bytes');
+    if (r3.runtime.loop.outputs?.done?.kind === 'bytes') {
+      expect(Array.from(r3.runtime.loop.outputs.done.bytes)).toEqual([0x0a]);
+    }
   });
 
   it('循环体错误 / 分支未产生回环值会停止循环并保留错误节点状态', async () => {

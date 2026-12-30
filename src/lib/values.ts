@@ -4,6 +4,8 @@ import type {
   BitMeta,
   BooleanValue,
   BytesValue,
+  CoercionConfig,
+  DataType,
   NumberValue,
   PortValue,
   StringValue,
@@ -345,16 +347,167 @@ export function compareValues(a: PortValue, b: PortValue): CompareResult {
   };
 }
 
-export function getBytesInput(inputs: Record<string, PortValue | undefined>, id: string, label = id): Uint8Array {
+/** 将整数打包为指定宽度与字节序的字节数组（默认 1 字节无符号大端；溢出时报错） */
+export function packNumberToBytes(
+  raw: number | bigint,
+  opts: { width?: 1 | 2 | 4 | 8 | 'auto'; endian?: 'big' | 'little'; signed?: boolean } = {},
+  label = '数值',
+): Uint8Array {
+  const endian = opts.endian ?? 'big';
+  const signed = opts.signed ?? false;
+  let bi: bigint;
+  if (typeof raw === 'bigint') {
+    bi = raw;
+  } else {
+    if (!Number.isFinite(raw) || !Number.isInteger(raw)) {
+      throw new UserError(`${label}不是整数（${formatNumber(raw)}），无法转为字节`);
+    }
+    bi = BigInt(raw);
+  }
+  const width = opts.width ?? 1;
+  if (width === 'auto') {
+    if (bi < 0n && !signed) {
+      throw new UserError(`${label}为负数（${bi}），无符号模式无法转为字节，请启用有符号模式并指定宽度`);
+    }
+    if (bi < 0n) {
+      // 自动选择能容纳该有符号负数的最小标准宽度 1/2/4/8
+      for (const w of [1, 2, 4, 8] as const) {
+        const min = -(1n << BigInt(w * 8 - 1));
+        if (bi >= min) return packNumberToBytes(bi, { width: w, endian, signed: true }, label);
+      }
+      throw new UserError(`${label}（${bi}）超出 64 位有符号整数范围`);
+    }
+    const be = bigIntToBytes(bi);
+    if (endian === 'little') {
+      const le = new Uint8Array(be.length);
+      for (let i = 0; i < be.length; i++) le[i] = be[be.length - 1 - i];
+      return le;
+    }
+    return be;
+  }
+
+  const bits = BigInt(width * 8);
+  const min = signed ? -(1n << (bits - 1n)) : 0n;
+  const max = signed ? (1n << (bits - 1n)) - 1n : (1n << bits) - 1n;
+  if (bi < min || bi > max) {
+    throw new UserError(
+      `${label}（${bi}）超出 ${width} 字节${signed ? '有符号' : '无符号'}范围 [${min}, ${max}]，请增大转换宽度或改用「类型转换」节点`,
+    );
+  }
+  const unsigned = bi < 0n ? (1n << bits) + bi : bi;
+  const out = new Uint8Array(width);
+  for (let i = 0; i < width; i++) {
+    const shift = BigInt((width - 1 - i) * 8);
+    const byte = Number((unsigned >> shift) & 0xffn);
+    out[endian === 'big' ? i : width - 1 - i] = byte;
+  }
+  return out;
+}
+
+/** 将字节数组解包为整数（支持大小端与有符号/无符号） */
+export function unpackBytesToNumber(
+  bytes: Uint8Array,
+  opts: { endian?: 'big' | 'little'; signed?: boolean } = {},
+): bigint {
+  if (bytes.length === 0) return 0n;
+  const endian = opts.endian ?? 'big';
+  const signed = opts.signed ?? false;
+  let u = 0n;
+  if (endian === 'big') {
+    for (let i = 0; i < bytes.length; i++) u = (u << 8n) | BigInt(bytes[i]);
+  } else {
+    for (let i = bytes.length - 1; i >= 0; i--) u = (u << 8n) | BigInt(bytes[i]);
+  }
+  if (signed) {
+    const bits = BigInt(bytes.length * 8);
+    const signBit = 1n << (bits - 1n);
+    if ((u & signBit) !== 0n) return u - (1n << bits);
+  }
+  return u;
+}
+
+/** 按目标端口类型执行受支持的安全隐式转换；不支持时返回 null */
+export function coercePortValue(
+  value: PortValue,
+  targetType: DataType,
+  config?: CoercionConfig,
+  label = '输入',
+): PortValue | null {
+  if (targetType === 'any' || value.kind === targetType) return value;
+  if (value.kind === 'number' && targetType === 'bytes') {
+    return bytesValue(
+      packNumberToBytes(
+        value.value,
+        {
+          width: config?.width ?? 1,
+          endian: config?.endian ?? 'big',
+          signed: config?.signed ?? false,
+        },
+        label,
+      ),
+    );
+  }
+  if (value.kind === 'boolean' && targetType === 'number') {
+    return numberValue(value.value ? 1n : 0n);
+  }
+  if (value.kind === 'number' && targetType === 'string') {
+    return stringValue(formatNumber(value.value));
+  }
+  if (value.kind === 'boolean' && targetType === 'string') {
+    return stringValue(value.value ? 'true' : 'false');
+  }
+  return null;
+}
+
+export function getBytesInput(
+  inputs: Record<string, PortValue | undefined>,
+  id: string,
+  label = id,
+  coercion?: CoercionConfig,
+): Uint8Array {
   const v = inputs[id];
   if (!v) throw new UserError(`缺少输入：${label}`);
-  if (v.kind !== 'bytes') throw new UserError(`输入“${label}”需要字节数组，实际为${valueTypeName(v)}`);
-  return v.bytes;
+  if (v.kind === 'bytes') return v.bytes;
+  if (v.kind === 'number') {
+    return packNumberToBytes(
+      v.value,
+      { width: coercion?.width ?? 1, endian: coercion?.endian ?? 'big', signed: coercion?.signed ?? false },
+      `输入“${label}”`,
+    );
+  }
+  throw new UserError(`输入“${label}”需要字节数组，实际为${valueTypeName(v)}`);
+}
+
+/** 读取可变字节输入端口（支持单个 bytes/number 或由可变端口收集的 array） */
+export function getBytesInputs(
+  inputs: Record<string, PortValue | undefined>,
+  id: string,
+  label = id,
+  coercion?: CoercionConfig,
+): Uint8Array[] {
+  const v = inputs[id];
+  if (!v) throw new UserError(`缺少输入：${label}`);
+  if (v.kind === 'bytes') return [v.bytes];
+  if (v.kind === 'number') {
+    return [packNumberToBytes(v.value, { width: coercion?.width ?? 1, endian: coercion?.endian ?? 'big', signed: coercion?.signed ?? false }, `输入“${label}”`)];
+  }
+  if (v.kind === 'array') {
+    return v.items.map((item, idx) => {
+      if (item.kind === 'bytes') return item.bytes;
+      if (item.kind === 'number') {
+        return packNumberToBytes(item.value, { width: coercion?.width ?? 1, endian: coercion?.endian ?? 'big', signed: coercion?.signed ?? false }, `输入“${label}”第 ${idx + 1} 项`);
+      }
+      throw new UserError(`输入“${label}”第 ${idx + 1} 项需要字节数组，实际为${valueTypeName(item)}`);
+    });
+  }
+  throw new UserError(`输入“${label}”需要字节数组，实际为${valueTypeName(v)}`);
 }
 
 export function getStringInput(inputs: Record<string, PortValue | undefined>, id: string, label = id): string {
   const v = inputs[id];
   if (!v) throw new UserError(`缺少输入：${label}`);
-  if (v.kind !== 'string') throw new UserError(`输入“${label}”需要字符串，实际为${valueTypeName(v)}`);
-  return v.text;
+  if (v.kind === 'string') return v.text;
+  if (v.kind === 'number') return formatNumber(v.value);
+  if (v.kind === 'boolean') return v.value ? 'true' : 'false';
+  throw new UserError(`输入“${label}”需要字符串，实际为${valueTypeName(v)}`);
 }

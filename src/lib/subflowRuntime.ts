@@ -16,12 +16,20 @@ export function parseSubflowTypeId(typeId: string): string | null {
 
 export function subflowPorts(def: SubflowDef): { inputs: PortDef[]; outputs: PortDef[] } {
   return {
-    inputs: def.inputs.map((p) => ({
-      id: p.id,
-      label: p.label || p.id,
-      type: p.type,
-      description: `映射到内部节点 ${p.internalNodeId} 的端口 ${p.internalHandle}`,
-    })),
+    inputs: def.inputs.map((p) => {
+      const targets = p.internalTargets && p.internalTargets.length > 0
+        ? p.internalTargets
+        : [{ nodeId: p.internalNodeId, handle: p.internalHandle }];
+      const desc = targets.length > 1
+        ? `分发到 ${targets.length} 个内部端口（${targets.map((t) => `${t.nodeId}.${t.handle}`).join('、')}）`
+        : `映射到内部节点 ${p.internalNodeId} 的端口 ${p.internalHandle}`;
+      return {
+        id: p.id,
+        label: p.label || p.id,
+        type: p.type,
+        description: desc,
+      };
+    }),
     outputs: def.outputs.map((p) => ({
       id: p.id,
       label: p.label || p.id,

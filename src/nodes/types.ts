@@ -7,6 +7,8 @@ export interface VariableAccessor {
   /** 写入变量；scope='local' 写入当前最内层局部作用域（顶层为运行级局部作用域） */
   set: (name: string, value: PortValue, scope?: VariableScope) => void;
   has: (name: string, scope?: VariableScope) => boolean;
+  /** 严格检查变量是否存在于指定作用域本身（local 不回退到 global） */
+  hasOwn: (name: string, scope?: VariableScope) => boolean;
   /** 返回某一作用域的全部变量（local 仅返回当前最内层局部帧） */
   all: (scope?: VariableScope) => Record<string, PortValue>;
 }
@@ -69,6 +71,18 @@ export interface FieldDef {
   mono?: boolean;
   /** 根据当前参数动态显示（例如 AES 仅在 CBC 模式显示 IV） */
   showIf?: (params: Params) => boolean;
+  /** 允许通过可选输入端口动态覆盖该参数的值 */
+  connectable?: boolean | ConnectableFieldSpec;
+}
+
+export interface ConnectableFieldSpec {
+  /** 自定义端口 id（默认 param:<field.key>） */
+  portId?: string;
+  /** 自定义端口标签（默认使用 field.label） */
+  label?: string;
+  /** 端口数据类型（默认按 field.kind 推导：number -> number, toggle -> boolean, 其余 -> any） */
+  type?: DataType;
+  description?: string;
 }
 
 export interface NodeDefinition {
@@ -94,8 +108,57 @@ export interface NodeDefinition {
   varWrites?: (params: Params) => string[];
 }
 
+export const PARAM_PORT_PREFIX = 'param:';
+
+export function paramPortId(field: FieldDef): string {
+  if (typeof field.connectable === 'object' && field.connectable.portId) {
+    return field.connectable.portId;
+  }
+  return `${PARAM_PORT_PREFIX}${field.key}`;
+}
+
+export function inferConnectableType(field: FieldDef): DataType {
+  if (typeof field.connectable === 'object' && field.connectable.type) {
+    return field.connectable.type;
+  }
+  if (field.kind === 'number') return 'number';
+  if (field.kind === 'toggle') return 'boolean';
+  return 'any';
+}
+
+export function getConnectableFields(def: NodeDefinition, params: Params): Array<{ field: FieldDef; port: PortDef }> {
+  const result: Array<{ field: FieldDef; port: PortDef }> = [];
+  for (const field of def.fields) {
+    if (!field.connectable) continue;
+    if (field.showIf && !field.showIf(params)) continue;
+    const spec = typeof field.connectable === 'object' ? field.connectable : {};
+    result.push({
+      field,
+      port: {
+        id: paramPortId(field),
+        label: spec.label ?? field.label,
+        type: inferConnectableType(field),
+        optional: true,
+        description: spec.description ?? `动态覆盖参数「${field.label}」（不连线时使用面板值）`,
+      },
+    });
+  }
+  return result;
+}
+
 export function resolveInputs(def: NodeDefinition, params: Params): PortDef[] {
-  return typeof def.inputs === 'function' ? def.inputs(params) : def.inputs;
+  const base = typeof def.inputs === 'function' ? def.inputs(params) : def.inputs;
+  const connectables = getConnectableFields(def, params);
+  if (connectables.length === 0) return base;
+  const existing = new Set(base.map((p) => p.id));
+  const extra: PortDef[] = [];
+  for (const { port } of connectables) {
+    if (!existing.has(port.id)) {
+      existing.add(port.id);
+      extra.push(port);
+    }
+  }
+  return extra.length > 0 ? [...base, ...extra] : base;
 }
 
 export function resolveOutputs(def: NodeDefinition, params: Params): PortDef[] {
@@ -107,9 +170,25 @@ export function findPort(ports: PortDef[], id: string | null | undefined): PortD
   return ports.find((p) => p.id === id);
 }
 
-/** 类型兼容规则：任意(any) 与所有类型兼容；其余要求类型一致 */
+/**
+ * 判断跨类型连线是否属于受支持的安全隐式转换：
+ *  - number -> bytes（按连线配置的宽度/字节序打包，默认 1 字节无符号大端，溢出报错）
+ *  - boolean -> number（true=1, false=0）
+ *  - number -> string / boolean -> string（格式化为文本）
+ * 注意：bytes <-> string 保持显式编解码（Hex/UTF-8/类型转换节点），避免混淆十六进制与 UTF-8 语义；
+ * array 不做隐式转换。
+ */
+export function needsCoercion(sourceType: DataType, targetType: DataType): boolean {
+  if (sourceType === 'any' || targetType === 'any' || sourceType === targetType) return false;
+  if (sourceType === 'number' && targetType === 'bytes') return true;
+  if (sourceType === 'boolean' && targetType === 'number') return true;
+  if ((sourceType === 'number' || sourceType === 'boolean') && targetType === 'string') return true;
+  return false;
+}
+
+/** 类型兼容规则：任意(any) 与所有类型兼容；同类型兼容；以及安全的隐式转换对 */
 export function typesCompatible(sourceType: DataType, targetType: DataType): boolean {
-  return sourceType === 'any' || targetType === 'any' || sourceType === targetType;
+  return sourceType === 'any' || targetType === 'any' || sourceType === targetType || needsCoercion(sourceType, targetType);
 }
 
 /* ------------------------- 参数读取辅助 ------------------------- */

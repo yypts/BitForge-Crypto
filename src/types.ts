@@ -98,7 +98,16 @@ export interface PortDef {
   label: string;
   type: DataType;
   optional?: boolean;
+  /** 可变输入端口：允许接入多条连线，引擎按顺序收集为数组传入 */
+  variadic?: boolean;
   description?: string;
+}
+
+/** 跨类型连线自动转换配置（例如 number -> bytes 时的宽度、字节序与符号） */
+export interface CoercionConfig {
+  width?: 1 | 2 | 4 | 8;
+  endian?: 'big' | 'little';
+  signed?: boolean;
 }
 
 export type ParamValue = string | number | boolean;
@@ -138,6 +147,8 @@ export interface NodeRuntime {
   pendingOutputs?: Record<string, PortValue | undefined>;
   /** 节点结束时最后一次上报的进度 / 迭代状态 */
   progress?: NodeProgress;
+  /** 被参数端口连线覆盖的参数 key 列表 */
+  overriddenParams?: string[];
 }
 
 export interface LogEntry {
@@ -186,13 +197,20 @@ export interface VariableDef {
   description?: string;
 }
 
-/** 子工作流对外暴露的端口，internalNodeId + internalHandle 指向内部节点的端口 */
+export interface SubflowPortTarget {
+  nodeId: string;
+  handle: string;
+}
+
+/** 子工作流对外暴露的端口，internalNodeId + internalHandle 指向内部节点的端口；输入端口还可通过 internalTargets 一对多分发给多个内部端口 */
 export interface SubflowPort {
   id: string;
   label: string;
   type: DataType;
   internalNodeId: string;
   internalHandle: string;
+  /** 可选：一对多分发目标列表（存在且非空时优先于 internalNodeId/internalHandle） */
+  internalTargets?: SubflowPortTarget[];
 }
 
 export interface SubflowDef {

@@ -2,6 +2,7 @@
 import type { Connection } from '@xyflow/react';
 import type {
   BytesValue,
+  CoercionConfig,
   FlowEdge,
   FlowNode,
   LogEntry,
@@ -13,12 +14,16 @@ import type {
   SubflowDef,
   VariableDef,
   VariableScope,
+  VariableType,
 } from '../types';
 import {
   findPort,
+  getConnectableFields,
+  needsCoercion,
   resolveInputs,
   resolveOutputs,
   typesCompatible,
+  type FieldDef,
   type NodeDefinition,
   type RunContext,
   type SubflowRunOptions,
@@ -31,10 +36,11 @@ import {
 } from '../nodes/types';
 import { getNodeDef } from '../nodes/registry';
 import { buildSubflowNodeDef, parseSubflowTypeId } from './subflowRuntime';
-import { UserError, concatBytes, parseBigIntFlexible } from './bytes';
+import { UserError, bytesToHex, concatBytes, parseBigIntFlexible, utf8Decode } from './bytes';
 import {
   arrayValue,
   bytesValue,
+  coercePortValue,
   compareNumbers,
   formatNumber,
   formatValueShort,
@@ -42,7 +48,7 @@ import {
   tryNumeric,
   valueTypeName,
 } from './values';
-import { parseVariableDef } from './variables';
+import { parseVariableDef, variableTypeLabel } from './variables';
 
 const MAX_SUBGRAPH_DEPTH = 20;
 
@@ -114,10 +120,12 @@ interface VarStore {
   global: Map<string, PortValue>;
   /** 局部作用域栈；索引 0 为运行顶层局部作用域，循环迭代 / 子工作流调用会压入新的帧 */
   locals: Map<string, PortValue>[];
+  /** 已声明变量的类型约束（key: scope + "\0" + name） */
+  declaredTypes: Map<string, VariableType>;
 }
 
 function createVarStore(defs: VariableDef[]): VarStore {
-  const store: VarStore = { global: new Map(), locals: [new Map()] };
+  const store: VarStore = { global: new Map(), locals: [new Map()], declaredTypes: new Map() };
   const seen = new Set<string>();
   for (const def of defs) {
     const name = (def.name ?? '').trim();
@@ -126,11 +134,19 @@ function createVarStore(defs: VariableDef[]): VarStore {
     const key = `${scope}\u0000${name}`;
     if (seen.has(key)) throw new UserError(`变量定义重复：${scope === 'global' ? '全局' : '局部'}变量 “${name}” 出现了多次`);
     seen.add(key);
+    store.declaredTypes.set(key, def.type);
     const value = parseVariableDef({ ...def, name, scope });
     if (scope === 'global') store.global.set(name, value);
     else store.locals[0].set(name, value);
   }
   return store;
+}
+
+function hasLocalVariable(store: VarStore, name: string): boolean {
+  for (let i = store.locals.length - 1; i >= 0; i--) {
+    if (store.locals[i].has(name)) return true;
+  }
+  return false;
 }
 
 function readVariable(store: VarStore, name: string, scope: VariableScope = 'local'): PortValue | undefined {
@@ -142,8 +158,24 @@ function readVariable(store: VarStore, name: string, scope: VariableScope = 'loc
 }
 
 function writeVariable(store: VarStore, name: string, value: PortValue, scope: VariableScope = 'local'): void {
-  if (scope === 'global') store.global.set(name, value);
-  else store.locals[store.locals.length - 1].set(name, value);
+  const declared = store.declaredTypes.get(`${scope}\u0000${name}`);
+  if (declared && value.kind !== declared) {
+    throw new UserError(
+      `${scope === 'global' ? '全局' : '局部'}变量 “${name}” 已声明为${variableTypeLabel(declared)}，无法写入${valueTypeName(value)}`,
+    );
+  }
+  if (scope === 'global') {
+    store.global.set(name, value);
+  } else {
+    // 若外层局部帧已存在同名局部变量，直接写回该帧，保证循环内对局部变量的累加/更新生效
+    for (let i = store.locals.length - 1; i >= 0; i--) {
+      if (store.locals[i].has(name)) {
+        store.locals[i].set(name, value);
+        return;
+      }
+    }
+    store.locals[store.locals.length - 1].set(name, value);
+  }
 }
 
 function makeVarAccessor(store: VarStore): VariableAccessor {
@@ -155,6 +187,8 @@ function makeVarAccessor(store: VarStore): VariableAccessor {
       writeVariable(store, key, value, scope);
     },
     has: (name, scope = 'local') => readVariable(store, name, scope) !== undefined,
+    hasOwn: (name, scope = 'local') =>
+      scope === 'global' ? store.global.has(name) : hasLocalVariable(store, name),
     all: (scope = 'local') => mapToRecord(scope === 'global' ? store.global : store.locals[store.locals.length - 1]),
   };
 }
@@ -366,6 +400,54 @@ interface GraphInput {
   edges: FlowEdge[];
   /** 子工作流注入到内部目标节点端口的取值（key = `${nodeId}\0${handleId}`） */
   injections: Map<string, PortValue>;
+  /** 注入来源描述（默认“子工作流输入端口”，循环批次传入“循环输入”） */
+  injectionLabel?: string;
+}
+
+function coerceParamFromPortValue(field: FieldDef, value: PortValue): string | number | boolean {
+  const label = `参数端口「${field.label}」`;
+  if (field.kind === 'number') {
+    const n = tryNumeric(value);
+    if (n === null) throw new UserError(`${label}需要数值，实际收到${valueTypeName(value)}`);
+    const num = typeof n === 'bigint' ? Number(n) : n;
+    if (!Number.isFinite(num)) throw new UserError(`${label}数值无效`);
+    if (field.min !== undefined && num < field.min) {
+      throw new UserError(`${label}值 ${num} 小于最小值 ${field.min}`);
+    }
+    if (field.max !== undefined && num > field.max) {
+      throw new UserError(`${label}值 ${num} 大于最大值 ${field.max}`);
+    }
+    return num;
+  }
+  if (field.kind === 'toggle') {
+    if (value.kind === 'boolean') return value.value;
+    if (value.kind === 'number') return value.value !== 0 && value.value !== 0n;
+    if (value.kind === 'string') {
+      const s = value.text.trim().toLowerCase();
+      if (['true', '1', 'yes', 'on'].includes(s)) return true;
+      if (['false', '0', 'no', 'off', ''].includes(s)) return false;
+      throw new UserError(`${label}无法将字符串 “${value.text}” 解析为布尔值`);
+    }
+    throw new UserError(`${label}需要布尔值，实际收到${valueTypeName(value)}`);
+  }
+  let text: string;
+  if (value.kind === 'string') text = value.text;
+  else if (value.kind === 'number') text = formatNumber(value.value);
+  else if (value.kind === 'boolean') text = value.value ? 'true' : 'false';
+  else if (value.kind === 'bytes') {
+    text = bytesToHex(value.bytes, false, '');
+  } else {
+    throw new UserError(`${label}不支持数组输入`);
+  }
+  if (field.kind === 'select' && field.options && field.options.length > 0) {
+    const valid = field.options.some((o) => o.value === text);
+    if (!valid) {
+      throw new UserError(
+        `${label}值 “${text}” 不在允许的选项中（允许：${field.options.map((o) => o.value).join(' / ')}）`,
+      );
+    }
+  }
+  return text;
 }
 
 interface GraphOutcome {
@@ -398,12 +480,23 @@ async function invokeSubflow(
   for (const port of def.inputs) {
     const v = inputs[port.id];
     if (v === undefined) continue;
+    let resolved = v;
     if (port.type !== 'any' && v.kind !== port.type) {
-      throw new UserError(
-        `子工作流「${def.name}」的输入端口“${port.label || port.id}”需要${portTypeLabel(port.type)}，实际收到${portTypeLabel(v.kind)}`,
-      );
+      const coerced = coercePortValue(v, port.type, undefined, `子工作流「${def.name}」输入端口“${port.label || port.id}”`);
+      if (!coerced) {
+        throw new UserError(
+          `子工作流「${def.name}」的输入端口“${port.label || port.id}”需要${portTypeLabel(port.type)}，实际收到${portTypeLabel(v.kind)}`,
+        );
+      }
+      resolved = coerced;
     }
-    injections.set(portKey(port.internalNodeId, port.internalHandle), v);
+    const targets =
+      port.internalTargets && port.internalTargets.length > 0
+        ? port.internalTargets
+        : [{ nodeId: port.internalNodeId, handle: port.internalHandle }];
+    for (const t of targets) {
+      injections.set(portKey(t.nodeId, t.handle), resolved);
+    }
   }
   const localFrame = new Map<string, PortValue>(Object.entries(options?.locals ?? {}));
   env.varStore.locals.push(localFrame);
@@ -449,6 +542,8 @@ interface BatchLoopPlan {
   bodyNodes: FlowNode[];
   bodyEdges: FlowEdge[];
   launchEdges: FlowEdge[];
+  /** 循环体外预计算节点/共享常量连入循环体的只读捕获边 */
+  externalEdges: FlowEdge[];
   backEdge?: FlowEdge;
 }
 
@@ -576,8 +671,8 @@ function extractBatchPlans(nodes: FlowNode[], edges: FlowEdge[], defs: DefResolv
   const errors = new Map<string, string>();
   for (const loopId of topLoops) {
     const body = new Set(reachCache.get(loopId)!);
-    // 自动纳入循环体依赖的“无输入源节点”（如常量文本输入、变量读取、变量设置），
-    // 这样它们可以直接摆在循环体内为循环体节点提供常量 / 局部变量，而不会被误判为外部输入。
+    // 自动纳入仅服务于循环体的“无输入源节点”（如循环体内专用的变量读取/常量节点）；
+    // 若同一常量节点同时连接到循环体外，则保留在外部并作为只读外部输入注入，避免冲突。
     const hasIncoming = new Set(edges.map((e) => e.target));
     let expanded = true;
     while (expanded) {
@@ -585,8 +680,13 @@ function extractBatchPlans(nodes: FlowNode[], edges: FlowEdge[], defs: DefResolv
       for (const e of edges) {
         if (e.source === loopId || !body.has(e.target) || body.has(e.source) || !nodeById.has(e.source)) continue;
         if (!hasIncoming.has(e.source)) {
-          body.add(e.source);
-          expanded = true;
+          const usedOutside = edges.some(
+            (out) => out.source === e.source && !body.has(out.target) && out.target !== loopId,
+          );
+          if (!usedOutside) {
+            body.add(e.source);
+            expanded = true;
+          }
         }
       }
     }
@@ -603,7 +703,8 @@ function extractBatchPlans(nodes: FlowNode[], edges: FlowEdge[], defs: DefResolv
     const backEdge = edges.filter(
       (e) => e.target === loopId && (e.targetHandle ?? null) === 'loop' && body.has(e.source),
     ).pop();
-    // 校验循环体与外部之间的连线
+    // 校验循环体与外部之间的连线：允许外部节点以只读方式连入循环体（捕获预计算值或共享常量）
+    const externalEdges: FlowEdge[] = [];
     for (const e of edges) {
       if (!nodeById.has(e.source) || !nodeById.has(e.target)) continue;
       const sIn = body.has(e.source);
@@ -622,9 +723,7 @@ function extractBatchPlans(nodes: FlowNode[], edges: FlowEdge[], defs: DefResolv
       if (!sIn && tIn) {
         const isLaunch = e.source === loopId && (e.sourceHandle === 'loop' || e.sourceHandle === 'index');
         if (!isLaunch) {
-          throw new UserError(
-            `循环体节点「${titleOf(e.target)}」的输入来自循环体外节点「${titleOf(e.source)}」；请改为从循环节点的“循环输出 / 当前索引”端口传入，或把该节点移入循环体（连接到循环输出）`,
-          );
+          externalEdges.push(e);
         }
       }
     }
@@ -634,6 +733,7 @@ function extractBatchPlans(nodes: FlowNode[], edges: FlowEdge[], defs: DefResolv
       bodyNodes: nodes.filter((n) => body.has(n.id)),
       bodyEdges: edges.filter((e) => body.has(e.source) && body.has(e.target)),
       launchEdges,
+      externalEdges,
       backEdge,
     });
     if (body.size === 0) {
@@ -666,6 +766,7 @@ async function executeBatchLoopNode(
   planError: string | undefined,
   report: (p: NodeProgress) => void,
   messages: string[],
+  outerOutputsMap: Map<string, Record<string, PortValue | undefined>>,
 ): Promise<BatchLoopOutcome> {
   if (planError) return { outputs: {}, notes: [], error: planError };
   if (!plan) return { outputs: {}, notes: [], error: '循环节点未生成执行计划：请检查循环连线' };
@@ -829,6 +930,12 @@ async function executeBatchLoopNode(
       ['loop_input', currentForIter],
     ]);
     const bodyInjections = new Map<string, PortValue>();
+    for (const ext of plan.externalEdges) {
+      const extVal = outerOutputsMap.get(ext.source)?.[ext.sourceHandle ?? 'out'];
+      if (extVal !== undefined) {
+        bodyInjections.set(portKey(ext.target, ext.targetHandle ?? ''), extVal);
+      }
+    }
     for (const le of plan.launchEdges) {
       const v = le.sourceHandle === 'index' ? numberValue(BigInt(idx)) : currentForIter;
       bodyInjections.set(portKey(le.target, le.targetHandle ?? ''), v);
@@ -837,7 +944,7 @@ async function executeBatchLoopNode(
     let inner: GraphOutcome;
     try {
       inner = await runGraphInternal(
-        { nodes: plan.bodyNodes, edges: plan.bodyEdges, injections: bodyInjections },
+        { nodes: plan.bodyNodes, edges: plan.bodyEdges, injections: bodyInjections, injectionLabel: '循环输入' },
         { ...env, depth: env.depth + 1, progressNodeId: env.progressNodeId ?? loopId },
       );
     } finally {
@@ -946,6 +1053,14 @@ async function runGraphInternal(input: GraphInput, env: EngineEnv): Promise<Grap
   }
 
   const virtualEdges = variableDependencyEdges(nodes, defs, edges);
+  // 外部只读捕获边需要先于循环节点执行
+  for (const [loopId, plan] of batchPlans.plans.entries()) {
+    for (const ext of plan.externalEdges) {
+      if (nodeById.has(ext.source) && ext.source !== loopId) {
+        virtualEdges.push({ source: ext.source, target: loopId });
+      }
+    }
+  }
   const { order, cyclic } = topoOrder(nodes, edges, virtualEdges);
   const signal = env.signal;
   const isAborted = () => Boolean(signal?.aborted);
@@ -968,26 +1083,108 @@ async function runGraphInternal(input: GraphInput, env: EngineEnv): Promise<Grap
       logs.push({ nodeId, nodeTypeId: node.data.typeId, title, status: 'error', inputs: {}, outputs: {}, error: err, messages: [], durationMs: 0 });
       continue;
     }
-    const params = mergedParams(def, node.data.params);
-    const inputPorts = resolveInputs(def, params);
+    const baseParams = mergedParams(def, node.data.params);
+    const inputPorts = resolveInputs(def, baseParams);
+    const validPortIds = new Set(inputPorts.map((p) => p.id));
     const edgeList = incoming.get(nodeId) ?? [];
     const inputs: Record<string, PortValue | undefined> = {};
     const missingRequired: string[] = [];
     const missingConnected: string[] = [];
     const typeErrors: string[] = [];
+    const staleEdges: string[] = [];
+    const injLabel = input.injectionLabel ?? '子工作流输入端口';
+
+    // 检测失效连线（目标端口已因参数修改被移除）
+    for (const e of edgeList) {
+      const th = e.targetHandle ?? '';
+      if (!validPortIds.has(th)) {
+        const srcNode = nodeById.get(e.source);
+        const srcDef = srcNode ? defs.resolve(srcNode.data.typeId) : undefined;
+        const srcTitle = srcNode?.data.label?.trim() || srcDef?.title || e.source;
+        staleEdges.push(`来自「${srcTitle}」的连线指向不存在的端口 “${th || '默认'}”`);
+      }
+    }
+
+    if (staleEdges.length > 0) {
+      const err = `存在失效连线（节点「${title}」）：${staleEdges.join('；')}，请删除或重新连线`;
+      runtime[nodeId] = { status: 'error', error: err, inputs, outputs: {}, durationMs: 0 };
+      logs.push({ nodeId, nodeTypeId: def.type, title, status: 'error', inputs, outputs: {}, error: err, messages: [], durationMs: 0 });
+      continue;
+    }
 
     for (const port of inputPorts) {
-      let edge: FlowEdge | undefined;
-      for (const e of edgeList) {
-        if ((e.targetHandle ?? null) === port.id) edge = e;
+      const portEdges = edgeList.filter((e) => (e.targetHandle ?? null) === port.id);
+
+      if (port.variadic) {
+        if (portEdges.length === 0) {
+          const injected = injections.get(portKey(nodeId, port.id));
+          if (injected !== undefined) {
+            inputs[port.id] = injected;
+          } else {
+            inputs[port.id] = undefined;
+            if (!port.optional) missingRequired.push(port.label);
+          }
+          continue;
+        }
+        const collected: PortValue[] = [];
+        const skippedUpstreams: string[] = [];
+        for (const edge of portEdges) {
+          const srcNode = nodeById.get(edge.source)!;
+          const srcDef = defs.resolve(srcNode.data.typeId);
+          const srcTitle = srcNode.data.label?.trim() || srcDef?.title || edge.source;
+          const published = outputsMap.get(edge.source)?.[edge.sourceHandle ?? 'out'];
+          if (!published) {
+            skippedUpstreams.push(srcTitle);
+            continue;
+          }
+          let val = published;
+          if (port.type !== 'any' && published.kind !== port.type) {
+            const edgeCoercion = (edge.data as { coercion?: CoercionConfig } | undefined)?.coercion;
+            try {
+              const coerced = coercePortValue(published, port.type, edgeCoercion, `输入“${port.label}”`);
+              if (!coerced) {
+                typeErrors.push(
+                  `输入“${port.label}”需要${portTypeLabel(port.type)}，但上游（${srcTitle}）提供的是${portTypeLabel(published.kind)}`,
+                );
+                continue;
+              }
+              val = coerced;
+            } catch (ce) {
+              typeErrors.push(errMessage(ce));
+              continue;
+            }
+          }
+          collected.push(val);
+        }
+        if (collected.length > 0) {
+          inputs[port.id] = arrayValue(collected);
+        } else {
+          inputs[port.id] = undefined;
+          if (!port.optional) {
+            missingConnected.push(`${port.label}（上游 ${skippedUpstreams.join('、')} 均未产生数据）`);
+          }
+        }
+        continue;
       }
+
+      const edge = portEdges[portEdges.length - 1];
       if (!edge) {
         const injected = injections.get(portKey(nodeId, port.id));
         if (injected !== undefined) {
-          inputs[port.id] = injected;
+          let val = injected;
           if (port.type !== 'any' && injected.kind !== port.type) {
-            typeErrors.push(`输入“${port.label}”需要${portTypeLabel(port.type)}，但子工作流输入端口提供的是${portTypeLabel(injected.kind)}`);
+            try {
+              const coerced = coercePortValue(injected, port.type, undefined, `输入“${port.label}”`);
+              if (!coerced) {
+                typeErrors.push(`输入“${port.label}”需要${portTypeLabel(port.type)}，但${injLabel}提供的是${portTypeLabel(injected.kind)}`);
+              } else {
+                val = coerced;
+              }
+            } catch (ce) {
+              typeErrors.push(errMessage(ce));
+            }
           }
+          inputs[port.id] = val;
         } else {
           inputs[port.id] = undefined;
           if (!port.optional) missingRequired.push(port.label);
@@ -995,36 +1192,67 @@ async function runGraphInternal(input: GraphInput, env: EngineEnv): Promise<Grap
         continue;
       }
       const srcRt = runtime[edge.source];
-      const srcDef = defs.resolve(nodeById.get(edge.source)!.data.typeId);
+      const srcNode = nodeById.get(edge.source)!;
+      const srcDef = defs.resolve(srcNode.data.typeId);
+      const srcTitle = srcNode.data.label?.trim() || srcDef?.title || edge.source;
       const published = outputsMap.get(edge.source)?.[edge.sourceHandle ?? 'out'];
       const held = published ?? (srcRt?.status === 'paused' ? srcRt.pendingOutputs?.[edge.sourceHandle ?? 'out'] : undefined);
       if (held) inputs[port.id] = held;
       if (!published) {
-        missingConnected.push(port.label);
+        // 可选输入若来自未命中分支，不跳过整个节点，回退为未连接（使用默认值/面板值）
+        if (port.optional) {
+          inputs[port.id] = undefined;
+        } else {
+          missingConnected.push(`${port.label}（上游「${srcTitle}」）`);
+        }
         continue;
       }
       if (port.type !== 'any' && published.kind !== port.type) {
-        typeErrors.push(
-          `输入“${port.label}”需要${portTypeLabel(port.type)}，但上游（${srcDef?.title ?? '未知节点'}）提供的是${portTypeLabel(published.kind)}`,
-        );
+        const edgeCoercion = (edge.data as { coercion?: CoercionConfig } | undefined)?.coercion;
+        try {
+          const coerced = coercePortValue(published, port.type, edgeCoercion, `输入“${port.label}”`);
+          if (!coerced) {
+            typeErrors.push(
+              `输入“${port.label}”需要${portTypeLabel(port.type)}，但上游（${srcTitle}）提供的是${portTypeLabel(published.kind)}`,
+            );
+          } else {
+            inputs[port.id] = coerced;
+          }
+        } catch (ce) {
+          typeErrors.push(errMessage(ce));
+        }
+      }
+    }
+
+    // 处理可连接参数端口（连接的值覆盖面板参数并校验）
+    const params: Params = { ...baseParams };
+    const overriddenParams: string[] = [];
+    for (const { field, port } of getConnectableFields(def, baseParams)) {
+      const val = inputs[port.id];
+      if (val === undefined) continue;
+      try {
+        params[field.key] = coerceParamFromPortValue(field, val);
+        overriddenParams.push(field.key);
+      } catch (pe) {
+        typeErrors.push(errMessage(pe));
       }
     }
 
     if (typeErrors.length > 0) {
       const err = `类型不匹配：${typeErrors.join('；')}`;
-      runtime[nodeId] = { status: 'error', error: err, inputs, outputs: {}, durationMs: 0 };
+      runtime[nodeId] = { status: 'error', error: err, inputs, outputs: {}, durationMs: 0, overriddenParams };
       logs.push({ nodeId, nodeTypeId: def.type, title, status: 'error', inputs, outputs: {}, error: err, messages: [], durationMs: 0 });
       continue;
     }
     if (missingRequired.length > 0) {
       const err = `缺少必填输入：${missingRequired.join('、')}`;
-      runtime[nodeId] = { status: 'error', error: err, inputs, outputs: {}, durationMs: 0 };
+      runtime[nodeId] = { status: 'error', error: err, inputs, outputs: {}, durationMs: 0, overriddenParams };
       logs.push({ nodeId, nodeTypeId: def.type, title, status: 'error', inputs, outputs: {}, error: err, messages: [], durationMs: 0 });
       continue;
     }
     if (missingConnected.length > 0) {
       const reason = `上游未产生数据（分支未命中、上游被跳过、断点暂停或上游被中断）：${missingConnected.join('、')}`;
-      runtime[nodeId] = { status: 'skipped', skipReason: reason, inputs, outputs: {}, durationMs: 0 };
+      runtime[nodeId] = { status: 'skipped', skipReason: reason, inputs, outputs: {}, durationMs: 0, overriddenParams };
       logs.push({ nodeId, nodeTypeId: def.type, title, status: 'skipped', inputs, outputs: {}, skipReason: reason, messages: [], durationMs: 0 });
       continue;
     }
@@ -1037,6 +1265,7 @@ async function runGraphInternal(input: GraphInput, env: EngineEnv): Promise<Grap
       env.onProgress?.(env.progressNodeId ?? nodeId, p);
     };
     const accessor = makeVarAccessor(env.varStore);
+    let lastYieldMs = nowMs();
     const ctx: RunContext = {
       nodeId,
       params,
@@ -1050,7 +1279,11 @@ async function runGraphInternal(input: GraphInput, env: EngineEnv): Promise<Grap
         if (isAborted()) throw new CancelledError();
       },
       yieldToUI: async () => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        const t = nowMs();
+        if (t - lastYieldMs >= 16) {
+          lastYieldMs = t;
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
       },
       vars: accessor,
       runSubflow: (subflowId, subInputs, options) =>
@@ -1074,6 +1307,7 @@ async function runGraphInternal(input: GraphInput, env: EngineEnv): Promise<Grap
           batchPlans.errors.get(nodeId),
           reportProgress,
           messages,
+          outputsMap,
         );
         loopBodyRuntime = loopOutcome.bodyRuntime ?? null;
         loopBodyLogs = loopOutcome.bodyLogs ?? null;
@@ -1111,7 +1345,15 @@ async function runGraphInternal(input: GraphInput, env: EngineEnv): Promise<Grap
         logs.push({ nodeId, nodeTypeId: def.type, title, status: 'paused', inputs, outputs, messages, durationMs });
       } else {
         outputsMap.set(nodeId, outputs);
-        runtime[nodeId] = { status: 'ok', inputs, outputs, durationMs, notes: res.notes, progress: lastProgress };
+        runtime[nodeId] = {
+          status: 'ok',
+          inputs,
+          outputs,
+          durationMs,
+          notes: res.notes,
+          progress: lastProgress,
+          ...(overriddenParams.length > 0 ? { overriddenParams } : {}),
+        };
         logs.push({ nodeId, nodeTypeId: def.type, title, status: 'ok', inputs, outputs, messages, durationMs });
       }
       // 循环批次：把最后一轮循环体的运行态与日志合并到主图（画布上的循环体节点可查看最近一轮结果）
@@ -1221,6 +1463,7 @@ export interface ConnectionCheck {
   targetType?: string;
   sourceLabel?: string;
   targetLabel?: string;
+  coerced?: boolean;
 }
 
 export function checkConnection(nodes: FlowNode[], edges: FlowEdge[], conn: Connection): ConnectionCheck {
@@ -1237,11 +1480,13 @@ export function checkConnection(nodes: FlowNode[], edges: FlowEdge[], conn: Conn
   const tgtPort = findPort(resolveInputs(tgtDef, mergedParams(tgtDef, targetNode.data.params)), targetHandle ?? null);
   if (!srcPort) return { ok: false, reason: `${srcDef.title} 上不存在输出端口“${sourceHandle ?? '默认'}”` };
   if (!tgtPort) return { ok: false, reason: `${tgtDef.title} 上不存在输入端口“${targetHandle ?? '默认'}”` };
+  const coerced = needsCoercion(srcPort.type, tgtPort.type);
   const base = {
     sourceType: srcPort.type,
     targetType: tgtPort.type,
     sourceLabel: srcPort.label,
     targetLabel: tgtPort.label,
+    coerced,
   };
   if (!typesCompatible(srcPort.type, tgtPort.type)) {
     return {
@@ -1250,13 +1495,43 @@ export function checkConnection(nodes: FlowNode[], edges: FlowEdge[], conn: Conn
       reason: `类型不匹配：${srcDef.title}「${srcPort.label}」输出${portTypeLabel(srcPort.type)}，但 ${tgtDef.title}「${tgtPort.label}」需要${portTypeLabel(tgtPort.type)}`,
     };
   }
-  const existing = edges.find((e) => e.target === target && (e.targetHandle ?? null) === (targetHandle ?? null));
-  if (existing) {
-    return { ...base, ok: false, reason: `输入端口「${tgtPort.label}」已经连接，请先删除原有连线` };
+  if (tgtPort.variadic) {
+    const exactDup = edges.find(
+      (e) =>
+        e.source === source &&
+        (e.sourceHandle ?? null) === (sourceHandle ?? null) &&
+        e.target === target &&
+        (e.targetHandle ?? null) === (targetHandle ?? null),
+    );
+    if (exactDup) {
+      return { ...base, ok: false, reason: `相同的连线已存在` };
+    }
+  } else {
+    const existing = edges.find((e) => e.target === target && (e.targetHandle ?? null) === (targetHandle ?? null));
+    if (existing) {
+      return { ...base, ok: false, reason: `输入端口「${tgtPort.label}」已经连接，请先删除原有连线` };
+    }
   }
   return { ...base, ok: true };
 }
 
-export function edgeDataForConnection(check: ConnectionCheck): { dataType?: string } {
+export function edgeDataForConnection(check: ConnectionCheck): {
+  dataType?: string;
+  sourceType?: string;
+  targetType?: string;
+  coerced?: boolean;
+  coercion?: CoercionConfig;
+} {
+  if (check.coerced) {
+    return {
+      dataType: check.sourceType,
+      sourceType: check.sourceType,
+      targetType: check.targetType,
+      coerced: true,
+      ...(check.sourceType === 'number' && check.targetType === 'bytes'
+        ? { coercion: { width: 1, endian: 'big', signed: false } }
+        : {}),
+    };
+  }
   return { dataType: check.sourceType };
 }
