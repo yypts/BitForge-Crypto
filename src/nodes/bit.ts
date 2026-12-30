@@ -239,22 +239,26 @@ export const bitNodes: NodeDefinition[] = [
     type: 'bit-extract',
     title: '位提取',
     category: 'bit',
-    description: '从指定起始位开始提取指定长度的连续位段，结果右对齐放入最短字节数组（高位补 0）。',
+    description: '从指定起始位开始提取指定长度的连续位段，结果右对齐放入最短字节数组（高位补 0），同时输出无符号数值。',
     tags: ['提取', '位段', 'extract', 'field', 'ctf'],
     icon: Scissors,
     inputs: [DATA_IN],
-    outputs: BYTE_OUT,
+    outputs: [
+      { id: 'out', label: '结果（字节）', type: 'bytes' },
+      { id: 'num', label: '无符号数值', type: 'number' },
+    ],
     fields: [
-      { key: 'start', label: '起始位（自 LSB=0）', kind: 'number', min: 0, hint: '0 表示最低有效位；例如 0x1234 的 bit 4 = 1、bit 7..4 = 0x3。' },
-      { key: 'length', label: '提取长度（位）', kind: 'number', min: 1, hint: '超出输入位宽的部分按 0 填充。结果字节数 = ⌈长度 / 8⌉。' },
+      { key: 'start', label: '起始位（自 LSB=0）', kind: 'number', min: 0, connectable: true, hint: '0 表示最低有效位；例如 0x1234 的 bit 4 = 1、bit 7..4 = 0x3。' },
+      { key: 'length', label: '提取长度（位）', kind: 'number', min: 1, connectable: true, hint: '超出输入位宽的部分按 0 填充。结果字节数 = ⌈长度 / 8⌉。' },
     ],
     defaultParams: { start: 4, length: 8 },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
       const res = extractBits(data, requireInt(ctx.params, 'start', '起始位'), requireInt(ctx.params, 'length', '提取长度'));
+      const num = bytesToBigInt(res.bytes);
       const note = res.meta?.note ?? '';
-      ctx.log(`${note} → ${bytesToHex(res.bytes, true, ' ')}`);
-      return { outputs: { out: bytesValue(res.bytes, res.meta) }, notes: [note] };
+      ctx.log(`${note} → ${bytesToHex(res.bytes, true, ' ')}（数值 ${num.toString()}）`);
+      return { outputs: { out: bytesValue(res.bytes, res.meta), num: numberValue(num) }, notes: [note] };
     },
   },
   {

@@ -15,6 +15,8 @@ export interface QuickAddCandidate {
   portType: DataType;
   portOptional: boolean;
   match: QuickAddMatch;
+  /** 若通过切换节点模式（如编解码方向）才匹配，附带需要设置的初始参数 */
+  initialParams?: Record<string, string | number | boolean>;
 }
 
 /** 画布上报给弹出框的快速添加请求 */
@@ -45,27 +47,48 @@ const MATCH_RANK: Record<QuickAddMatch, number> = { exact: 0, specific: 1, any: 
 export function buildQuickAddCandidates(direction: QuickAddDirection, anchorType: DataType): QuickAddCandidate[] {
   const picked: { candidate: QuickAddCandidate; quality: number }[] = [];
   for (const def of getAllNodeDefs()) {
-    const params = { ...def.defaultParams };
-    const ports = direction === 'downstream' ? resolveInputs(def, params) : resolveOutputs(def, params);
+    // 尝试默认参数；若节点有函数型动态端口且包含 select 模式字段（如编解码器的 mode），也尝试切换模式后的端口
+    const variants: Array<{ params: Record<string, string | number | boolean>; initialParams?: Record<string, string | number | boolean>; penalty: number }> = [
+      { params: { ...def.defaultParams }, penalty: 0 },
+    ];
+    const hasDynamic = typeof def.inputs === 'function' || typeof def.outputs === 'function';
+    if (hasDynamic) {
+      const modeField = def.fields.find((f) => f.kind === 'select' && (f.key === 'mode' || f.key === 'direction') && f.options && f.options.length > 1);
+      if (modeField && modeField.options) {
+        for (const opt of modeField.options) {
+          if (opt.value === def.defaultParams[modeField.key]) continue;
+          variants.push({
+            params: { ...def.defaultParams, [modeField.key]: opt.value },
+            initialParams: { [modeField.key]: opt.value },
+            penalty: 5,
+          });
+        }
+      }
+    }
+
     let best: { candidate: QuickAddCandidate; quality: number } | null = null;
-    for (let idx = 0; idx < ports.length; idx += 1) {
-      const p = ports[idx];
-      const compatible = direction === 'downstream' ? typesCompatible(anchorType, p.type) : typesCompatible(p.type, anchorType);
-      if (!compatible) continue;
-      const match: QuickAddMatch = anchorType !== 'any' && p.type === anchorType ? 'exact' : p.type !== 'any' ? 'specific' : 'any';
-      const quality = MATCH_RANK[match] * 100 + (p.optional ? 10 : 0) + idx;
-      if (!best || quality < best.quality) {
-        best = {
-          candidate: {
-            def,
-            portId: p.id,
-            portLabel: p.label,
-            portType: p.type,
-            portOptional: Boolean(p.optional),
-            match,
-          },
-          quality,
-        };
+    for (const v of variants) {
+      const ports = direction === 'downstream' ? resolveInputs(def, v.params) : resolveOutputs(def, v.params);
+      for (let idx = 0; idx < ports.length; idx += 1) {
+        const p = ports[idx];
+        const compatible = direction === 'downstream' ? typesCompatible(anchorType, p.type) : typesCompatible(p.type, anchorType);
+        if (!compatible) continue;
+        const match: QuickAddMatch = anchorType !== 'any' && p.type === anchorType ? 'exact' : p.type !== 'any' ? 'specific' : 'any';
+        const quality = MATCH_RANK[match] * 100 + (p.optional ? 10 : 0) + v.penalty + idx;
+        if (!best || quality < best.quality) {
+          best = {
+            candidate: {
+              def,
+              portId: p.id,
+              portLabel: p.label,
+              portType: p.type,
+              portOptional: Boolean(p.optional),
+              match,
+              ...(v.initialParams ? { initialParams: v.initialParams } : {}),
+            },
+            quality,
+          };
+        }
       }
     }
     if (best) picked.push(best);

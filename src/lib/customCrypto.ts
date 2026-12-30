@@ -1,5 +1,5 @@
 /** 自定义密码组件核心：S 盒工具与 TEA / XTEA / XXTEA 纯 JS 实现（无任何外部依赖） */
-import { UserError, bytesToHex, hexToBytes, parseBigIntFlexible, type Endian } from './bytes';
+import { UserError, hexToBytes, parseBigIntFlexible, type Endian } from './bytes';
 import { pkcs7Pad, pkcs7Unpad } from './crypto';
 
 /* ------------------------------------------------------------------ */
@@ -77,7 +77,7 @@ export function parseSboxSpec(input: string, label = 'S 盒'): Uint8Array {
   if (text === '') throw new UserError(`${label}不能为空：需要 256 字节（512 位 Hex 字符串或 256 个整数组成的数组）`);
 
   const parseValue = (token: string, index: number): number => {
-    let t = token.trim().replace(/^['"]|['"]$/g, '');
+    const t = token.trim().replace(/^['"]|['"]$/g, '');
     if (t === '') throw new UserError(`${label}第 ${index + 1} 个元素为空`);
     let v: number;
     if (/^0x[0-9a-f]+$/i.test(t)) v = parseInt(t.slice(2), 16);
@@ -126,7 +126,7 @@ export function parseSboxSpec(input: string, label = 'S 盒'): Uint8Array {
   }
 
   // 3) 连续字符串：按 Hex 处理
-  let hex = text.replace(/^0x/i, '').replace(/\\x/gi, '');
+  const hex = text.replace(/^0x/i, '').replace(/\\x/gi, '');
   if (/^[0-9a-fA-F]+$/.test(hex)) {
     if (hex.length % 2 !== 0) {
       throw new UserError(`${label} Hex 字符串长度必须为偶数（每字节 2 位十六进制），当前为 ${hex.length} 位`);
@@ -196,14 +196,6 @@ function keyToWords(key: Uint8Array, endian: Endian = 'big'): [number, number, n
     readU32(key, 8, endian),
     readU32(key, 12, endian),
   ];
-}
-
-function readU32BE(b: Uint8Array, off: number): number {
-  return readU32(b, off, 'big');
-}
-
-function writeU32BE(b: Uint8Array, off: number, v: number): void {
-  writeU32(b, off, v, 'big');
 }
 
 function bytesToWords(data: Uint8Array, endian: Endian = 'big'): Uint32Array {
@@ -423,14 +415,14 @@ export function teaFamilyTransform(data: Uint8Array, opts: TeaTransformOptions):
       const outBlock = new Uint8Array(8);
       if (!onRound) {
         [v0, v1] = blockFn(v0, v1, key, rounds, delta, true);
-        writeU32BE(outBlock, 0, v0);
-        writeU32BE(outBlock, 4, v1);
+        writeU32(outBlock, 0, v0, endian);
+        writeU32(outBlock, 4, v1, endian);
         buf.set(outBlock, off);
       } else {
         // 逐轮执行并回调中间状态
-        execTeaOrXteaRounds(mode, buf, off, key, rounds, delta, true, (round, v0r, v1r) => {
-          writeU32BE(outBlock, 0, v0r);
-          writeU32BE(outBlock, 4, v1r);
+        execTeaOrXteaRounds(mode, buf, off, key, rounds, delta, true, endian, (round, v0r, v1r) => {
+          writeU32(outBlock, 0, v0r, endian);
+          writeU32(outBlock, 4, v1r, endian);
           onRound(round, b, blocks, outBlock.slice());
         });
         buf.set(outBlock, off);
@@ -451,13 +443,13 @@ export function teaFamilyTransform(data: Uint8Array, opts: TeaTransformOptions):
       let v0 = readU32(buf, off, endian);
       let v1 = readU32(buf, off + 4, endian);
       [v0, v1] = blockFn(v0, v1, key, rounds, delta, false);
-      writeU32BE(buf, off, v0);
-      writeU32BE(buf, off + 4, v1);
+      writeU32(buf, off, v0, endian);
+      writeU32(buf, off + 4, v1, endian);
     } else {
       const outBlock = new Uint8Array(8);
-      execTeaOrXteaRounds(mode, buf, off, key, rounds, delta, false, (round, v0r, v1r) => {
-        writeU32BE(outBlock, 0, v0r);
-        writeU32BE(outBlock, 4, v1r);
+      execTeaOrXteaRounds(mode, buf, off, key, rounds, delta, false, endian, (round, v0r, v1r) => {
+        writeU32(outBlock, 0, v0r, endian);
+        writeU32(outBlock, 4, v1r, endian);
         onRound(round, b, blocks, outBlock.slice());
       });
       buf.set(outBlock, off);
@@ -476,8 +468,8 @@ function execTeaOrXteaRounds(
   rounds: number,
   delta: number,
   encrypt: boolean,
+  endian: 'big' | 'little',
   onRound: (round: number, v0: number, v1: number) => void,
-  endian: Endian = 'big',
 ): void {
   const k = keyToWords(key, endian);
   const d = delta >>> 0;

@@ -73,7 +73,7 @@ function queryJsonPath(root: unknown, path: string): unknown {
   if (!trimmed || trimmed === '$' || trimmed === '.') return root;
   const normalized = trimmed.replace(/^\$\.?/, '');
   const tokens: Array<string | number> = [];
-  const re = /([^.\[\]]+)|\[(\d+)\]/g;
+  const re = /([^.[\]]+)|\[(\d+)\]/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(normalized)) !== null) {
     if (m[1] !== undefined) tokens.push(m[1]);

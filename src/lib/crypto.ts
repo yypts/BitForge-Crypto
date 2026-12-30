@@ -130,10 +130,21 @@ export async function aesEncrypt(data: Uint8Array, key: Uint8Array, mode: AesMod
 
 export async function aesDecrypt(data: Uint8Array, key: Uint8Array, mode: AesMode, iv: Uint8Array): Promise<Uint8Array> {
   validateAesKey(key);
+  const subtle = getSubtle();
+  if (mode === 'GCM') {
+    if (!iv || iv.length !== 12) throw new UserError(`AES-GCM 的 IV / Nonce 必须为 12 字节（当前 ${iv ? iv.length : 0} 字节）`);
+    if (data.length < 16) throw new UserError('AES-GCM 解密失败：密文长度至少需要 16 字节（含认证标签）');
+    try {
+      const gcmKey = await subtle.importKey('raw', toArrayBuffer(key), { name: 'AES-GCM' }, false, ['decrypt']);
+      const pt = await subtle.decrypt({ name: 'AES-GCM', iv: toArrayBuffer(iv) }, gcmKey, toArrayBuffer(data));
+      return new Uint8Array(pt);
+    } catch {
+      throw new UserError('AES-GCM 解密失败：密钥 / IV 不正确，或密文认证标签校验未通过');
+    }
+  }
   if (data.length === 0 || data.length % 16 !== 0) {
     throw new UserError('AES 解密失败：密文长度必须为 16 字节的正整数倍');
   }
-  const subtle = getSubtle();
   const cryptoKey = await importAesKey(key);
   if (mode === 'CBC') {
     if (iv.length !== 16) throw new UserError(`AES-CBC 的 IV 必须为 16 字节（当前 ${iv.length} 字节）`);

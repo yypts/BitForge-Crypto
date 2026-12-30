@@ -1,8 +1,8 @@
 import { Binary, GitCompareArrows, PlusCircle, Repeat, Variable } from 'lucide-react';
 import type { NodeDefinition, RunContext } from './types';
-import { fieldBool, fieldNumber, fieldString, requireInt, selectOptions } from './types';
-import type { Params, PortValue, VariableScope, VariableType } from '../types';
-import { UserError, bytesToHex, concatBytes, parseBigIntFlexible } from '../lib/bytes';
+import { fieldBool, fieldString, requireInt, selectOptions } from './types';
+import type { PortDef, Params, PortValue, VariableScope, VariableType } from '../types';
+import { UserError, concatBytes, parseBigIntFlexible } from '../lib/bytes';
 import {
   arrayValue,
   booleanValue,
@@ -11,7 +11,6 @@ import {
   compareValues,
   formatNumber,
   formatValueShort,
-  getBytesInput,
   numberValue,
   stringValue,
   tryNumeric,
@@ -405,25 +404,42 @@ export const MAX_LOOP_HISTORY = 500;
 
 const loopNode: NodeDefinition = {
   type: 'loop',
-  title: '循环',
+  title: '循环（子工作流·旧版）',
   category: 'flow',
   description: 'For（指定次数）或 While（基于条件）循环：把上游输入作为循环体输入，循环体可选内置预设或自定义子工作流（内部通过变量读取 i / index / iteration / item 访问当前迭代索引与输入），支持反馈、最大迭代上限保护与最后 / 全部结果输出。',
   tags: ['循环', 'loop', 'for', 'while', '迭代', 'iteration', '循环体'],
   icon: Repeat,
   width: 340,
-  inputs: [{ id: 'in', label: '循环输入（可选）', type: 'any', optional: true, description: '作为循环体的初始输入；未连接时使用参数“初始输入”' }],
+  inputs: (params) => {
+    const extra = Math.max(0, Math.min(8, Math.trunc(Number(params.extraInputs ?? 0) || 0)));
+    const ports: PortDef[] = [
+      { id: 'in', label: '循环输入（可选）', type: 'any', optional: true, description: '作为循环体的初始输入；未连接时使用参数“初始输入”' },
+    ];
+    for (let i = 1; i <= extra; i++) {
+      ports.push({
+        id: `in${i + 1}`,
+        label: `附加输入 ${i + 1}（透传不变量）`,
+        type: 'any',
+        optional: true,
+        description: `对应循环体子工作流的第 ${i + 1} 个输入端口`,
+      });
+    }
+    return ports;
+  },
   outputs: [
     { id: 'result', label: '循环结果（最后 / 全部）', type: 'any' },
     { id: 'iterations', label: '实际迭代次数', type: 'number' },
+    { id: 'index', label: '最后索引', type: 'number' },
+    { id: 'extras', label: '附加输出数组', type: 'array' },
     { id: 'history', label: '迭代历史（文本）', type: 'string' },
   ],
   fields: [
     { key: 'loopType', label: '循环类型', kind: 'select', options: selectOptions([['for', 'For 循环（指定次数）'], ['while', 'While 循环（基于条件）']]) },
-    { key: 'count', label: 'For 循环次数', kind: 'number', min: 0, showIf: (p) => fieldString(p, 'loopType', 'for') === 'for', hint: '次数不能超过最大迭代上限。' },
+    { key: 'count', label: 'For 循环次数', kind: 'number', min: 0, connectable: true, showIf: (p) => fieldString(p, 'loopType', 'for') === 'for', hint: '次数不能超过最大迭代上限；支持连线覆盖。' },
     { key: 'whileSubject', label: 'While 条件判断对象', kind: 'select', options: selectOptions([['index', '下一轮迭代索引（0 起）'], ['variable', '变量当前值']]), showIf: (p) => fieldString(p, 'loopType', 'for') === 'while' },
     { key: 'whileVariable', label: 'While 条件变量名', kind: 'text', mono: true, placeholder: '例如：counter', showIf: (p) => fieldString(p, 'loopType', 'for') === 'while' && fieldString(p, 'whileSubject', 'index') === 'variable', hint: '每轮开始前读取该变量（局部优先并回退全局）并与目标值比较；可在循环体子工作流中用“变量运算”修改它。' },
     { key: 'whileOperator', label: 'While 比较运算', kind: 'select', options: selectOptions([['lt', '小于 <'], ['lte', '小于等于 ≤'], ['gt', '大于 >'], ['gte', '大于等于 ≥'], ['eq', '等于 =='], ['ne', '不等于 !=']]), showIf: (p) => fieldString(p, 'loopType', 'for') === 'while' },
-    { key: 'whileTarget', label: 'While 比较目标值', kind: 'text', mono: true, placeholder: '例如：5', showIf: (p) => fieldString(p, 'loopType', 'for') === 'while' },
+    { key: 'whileTarget', label: 'While 比较目标值', kind: 'text', mono: true, connectable: true, placeholder: '例如：5', showIf: (p) => fieldString(p, 'loopType', 'for') === 'while' },
     { key: 'maxIterations', label: '最大迭代次数上限（保护）', kind: 'number', min: 1, max: 1000000, hint: 'While 条件始终为真时到达上限后自动停止并在日志中提示，防止死循环；For 次数超过上限会直接报错。' },
     {
       key: 'bodySource',
@@ -435,6 +451,22 @@ const loopNode: NodeDefinition = {
         ['subflow', '自定义：使用子工作流作为循环体'],
       ]),
       hint: '自定义循环体请选择已封装的子工作流：它最多有 1 个输入端口（接收本轮输入）与至少 1 个输出端口（首个输出作为本轮结果）。',
+    },
+    {
+      key: 'extraInputs',
+      label: '附加输入端口数（透传给子工作流）',
+      kind: 'number',
+      min: 0,
+      max: 8,
+      showIf: (p) => fieldString(p, 'bodySource', 'increment') === 'subflow',
+      hint: '为多输入循环体子工作流开放 in2、in3… 端口，透传密钥/常量等循环不变量。',
+    },
+    {
+      key: 'initialType',
+      label: '初始输入类型',
+      kind: 'select',
+      options: selectOptions([['auto', '自动推断'], ['number', '数字'], ['string', '文本'], ['hex', '字节（Hex）'], ['boolean', '布尔']]),
+      hint: '指定未连接输入端口时“初始输入”参数的解析类型。',
     },
     {
       key: 'bodySubflow',
@@ -450,6 +482,8 @@ const loopNode: NodeDefinition = {
   ],
   defaultParams: {
     loopType: 'for',
+    extraInputs: 0,
+    initialType: 'auto',
     count: 3,
     whileSubject: 'index',
     whileVariable: 'counter',
@@ -567,8 +601,7 @@ const loopNode: NodeDefinition = {
 
       let iterationResult: PortValue | undefined;
       let bodyLogs: string[] = [];
-      let inputDesc: string;
-      let outputDesc: string;
+      // descriptions below
 
       if (bodySource === 'subflow') {
         const meta = subMeta!;
@@ -619,8 +652,8 @@ const loopNode: NodeDefinition = {
         iterationResult = numberValue(BigInt(idx + 1));
       }
 
-      inputDesc = current !== undefined ? formatValueShort(current, 8) : '(无)';
-      outputDesc = iterationResult !== undefined ? formatValueShort(iterationResult, 12) : '(无输出)';
+      const inputDesc = current !== undefined ? formatValueShort(current, 8) : '(无)';
+      const outputDesc = iterationResult !== undefined ? formatValueShort(iterationResult, 12) : '(无输出)';
       if (history.length < MAX_LOOP_HISTORY) {
         history.push(`第 ${idx + 1} 次迭代${loopType === 'for' ? ` / ${countFor}` : ''}：输入 ${inputDesc} → 输出 ${outputDesc}`);
       } else {

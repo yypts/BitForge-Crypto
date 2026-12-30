@@ -57,6 +57,7 @@ export function QuickAddMenu({ request, onClose }: { request: QuickAddRequest; o
       newHandleId: candidate.portId,
       flowX: request.flowX,
       flowY: request.flowY,
+      initialParams: candidate.initialParams,
     });
     if (ok) onClose();
   };

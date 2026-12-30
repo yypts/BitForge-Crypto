@@ -30,7 +30,7 @@ export function workflowToYAML(
  */
 export function parseWorkflowYAML(text: string): ParsedWorkflow {
   if (text.trim() === '') throw new Error('YAML 内容为空，无法导入工作流');
-  const doc = parseDocument(text, { prettyErrors: false, uniqueKeys: false });
+  const doc = parseDocument(text, { prettyErrors: false, uniqueKeys: true });
   if (doc.errors.length > 0) {
     const err = doc.errors[0];
     const pos = err.linePos?.[0];

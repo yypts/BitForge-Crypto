@@ -1,6 +1,6 @@
 import { Fingerprint, KeyRound, Lock, ShieldCheck, Shuffle, Sparkles, Zap } from 'lucide-react';
 import type { NodeDefinition, RunContext } from './types';
-import { fieldString, requireInt, selectOptions } from './types';
+import { fieldBool, fieldString, requireInt, selectOptions } from './types';
 import {
   UserError,
   base64ToBytes,
@@ -8,6 +8,7 @@ import {
   hexToBytes,
   utf8Encode,
 } from '../lib/bytes';
+import { concatBytes } from '../lib/bytes';
 import {
   adler32,
   aesDecrypt,
@@ -67,7 +68,7 @@ export const cryptoNodes: NodeDefinition[] = [
     ],
     defaultParams: { algorithm: 'SHA-256' },
     run: async (ctx: RunContext) => {
-      const data = getBytesInput(ctx.inputs, 'data');
+      const data = concatBytes(...getBytesInputs(ctx.inputs, 'data', '数据'));
       const algorithm = fieldString(ctx.params, 'algorithm', 'SHA-256') as HashAlgorithm;
       if (!['MD5', 'SHA-1', 'SHA-256'].includes(algorithm)) throw new UserError(`未知的哈希算法：${algorithm}`);
       const digest = await computeHash(algorithm, data);
@@ -91,12 +92,12 @@ export const cryptoNodes: NodeDefinition[] = [
     fields: [
       { key: 'algorithm', label: '哈希算法', kind: 'select', options: selectOptions([['SHA-256', 'HMAC-SHA-256'], ['SHA-1', 'HMAC-SHA-1']]) },
       { key: 'keyEncoding', label: '密钥编码', kind: 'select', options: KEY_ENCODING_OPTIONS },
-      { key: 'key', label: '密钥', kind: 'text', mono: true, placeholder: '例如：secret 或 0011223344556677' },
+      { key: 'key', label: '密钥（默认文本，可连线）', kind: 'text', mono: true, connectable: true, placeholder: '例如：secret 或 0011223344556677' },
     ],
     defaultParams: { algorithm: 'SHA-256', keyEncoding: 'text', key: 'secret' },
     run: async (ctx: RunContext) => {
-      const data = getBytesInput(ctx.inputs, 'data');
-      const key = decodeKeyMaterial(fieldString(ctx.params, 'key', ''), fieldString(ctx.params, 'keyEncoding', 'text'), 'HMAC 密钥');
+      const data = concatBytes(...getBytesInputs(ctx.inputs, 'data', '消息数据'));
+      const key = ctx.inputs['param:key']?.kind === 'bytes' ? ctx.inputs['param:key'].bytes : decodeKeyMaterial(fieldString(ctx.params, 'key', ''), fieldString(ctx.params, 'keyEncoding', 'text'), 'HMAC 密钥');
       const algorithm = fieldString(ctx.params, 'algorithm', 'SHA-256') as ShaAlgorithm;
       const mac = await computeHmac(algorithm, key, data);
       const hex = bytesToHex(mac, false);
@@ -108,38 +109,83 @@ export const cryptoNodes: NodeDefinition[] = [
     type: 'aes-crypt',
     title: 'AES 加解密',
     category: 'crypto',
-    description: 'AES-ECB 或 AES-CBC 加解密（WebCrypto 实现，PKCS#7 填充）。密钥 16 / 24 / 32 字节分别对应 AES-128 / 192 / 256。仅建议用于 CTF 与学习用途。',
-    tags: ['aes', 'aes-cbc', 'aes-ecb', '加密', '解密', '对称', 'webcrypto', 'pkcs7'],
+    description: 'AES-CBC / AES-GCM / AES-ECB 加解密（WebCrypto 实现）。密钥 16 / 24 / 32 字节对应 AES-128 / 192 / 256；密钥、IV、模式与方向均支持连线覆盖。',
+    tags: ['aes', 'aes-cbc', 'aes-gcm', 'aes-ecb', 'gcm', '加密', '解密', '对称', 'webcrypto', 'pkcs7'],
     icon: Lock,
     width: 304,
     inputs: [{ id: 'data', label: '明文 / 密文', type: 'bytes' }],
-    outputs: [{ id: 'out', label: '密文 / 明文', type: 'bytes' }],
+    outputs: [
+      { id: 'out', label: '密文 / 明文', type: 'bytes' },
+      { id: 'iv', label: '使用的 IV', type: 'bytes' },
+    ],
     fields: [
-      { key: 'mode', label: '分组模式', kind: 'select', options: selectOptions([['CBC', 'AES-CBC（需要 16 字节 IV）'], ['ECB', 'AES-ECB（不使用 IV）']]) },
-      { key: 'direction', label: '操作', kind: 'select', options: selectOptions([['encrypt', '加密'], ['decrypt', '解密']]) },
-      { key: 'keyEncoding', label: '密钥编码', kind: 'select', options: KEY_ENCODING_OPTIONS },
-      { key: 'key', label: '密钥', kind: 'text', mono: true, placeholder: '16 / 24 / 32 字节密钥' },
-      { key: 'iv', label: '初始向量 IV（Hex，16 字节）', kind: 'text', mono: true, showIf: (p) => fieldString(p, 'mode', 'CBC') !== 'ECB', placeholder: '00000000000000000000000000000000' },
+      {
+        key: 'mode',
+        label: '分组模式',
+        kind: 'select',
+        connectable: true,
+        options: selectOptions([
+          ['CBC', 'AES-CBC（需要 16 字节 IV）'],
+          ['GCM', 'AES-GCM（认证加密，12 字节 IV）'],
+          ['ECB', 'AES-ECB（不使用 IV）'],
+        ]),
+      },
+      { key: 'direction', label: '操作', kind: 'select', connectable: true, options: selectOptions([['encrypt', '加密'], ['decrypt', '解密']]) },
+      { key: 'keyEncoding', label: '密钥编码（默认 Hex）', kind: 'select', options: KEY_ENCODING_OPTIONS },
+      { key: 'key', label: '密钥', kind: 'text', mono: true, connectable: true, placeholder: '16 / 24 / 32 字节密钥' },
+      {
+        key: 'randomIv',
+        label: '加密时自动生成随机 IV',
+        kind: 'toggle',
+        showIf: (p) => fieldString(p, 'mode', 'CBC') !== 'ECB' && fieldString(p, 'direction', 'encrypt') === 'encrypt',
+      },
+      {
+        key: 'iv',
+        label: '初始向量 IV（Hex：CBC 16B / GCM 12B）',
+        kind: 'text',
+        mono: true,
+        connectable: true,
+        showIf: (p) => fieldString(p, 'mode', 'CBC') !== 'ECB',
+        placeholder: '00000000000000000000000000000000',
+      },
     ],
     defaultParams: {
       mode: 'CBC',
       direction: 'encrypt',
       keyEncoding: 'hex',
       key: '00112233445566778899AABBCCDDEEFF',
+      randomIv: false,
       iv: '00000000000000000000000000000000',
     },
     run: async (ctx: RunContext) => {
       const data = getBytesInput(ctx.inputs, 'data');
-      const mode = fieldString(ctx.params, 'mode', 'CBC') === 'ECB' ? 'ECB' : 'CBC';
-      const direction = fieldString(ctx.params, 'direction', 'encrypt') === 'decrypt' ? 'decrypt' : 'encrypt';
-      const key = decodeKeyMaterial(fieldString(ctx.params, 'key', ''), fieldString(ctx.params, 'keyEncoding', 'hex'), 'AES 密钥');
-      const iv = mode === 'CBC' ? hexToBytes(fieldString(ctx.params, 'iv', '')) : new Uint8Array(16);
-      let out: Uint8Array;
-      if (direction === 'encrypt') out = await aesEncrypt(data, key, mode as AesMode, iv);
-      else out = await aesDecrypt(data, key, mode as AesMode, iv);
-      const note = `AES-${key.length * 8}-${mode} ${direction === 'encrypt' ? '加密' : '解密'}：${data.length} 字节 → ${out.length} 字节（PKCS#7 填充）`;
+      const modeRaw = fieldString(ctx.params, 'mode', 'CBC');
+      if (modeRaw !== 'CBC' && modeRaw !== 'ECB' && modeRaw !== 'GCM') {
+        throw new UserError(`不支持的 AES 分组模式：“${modeRaw}”（可选：CBC / GCM / ECB）`);
+      }
+      const mode = modeRaw as AesMode;
+      const dirRaw = fieldString(ctx.params, 'direction', 'encrypt');
+      if (dirRaw !== 'encrypt' && dirRaw !== 'decrypt') {
+        throw new UserError(`不支持的 AES 操作方向：“${dirRaw}”（可选：encrypt / decrypt）`);
+      }
+      const key =
+        ctx.inputs['param:key']?.kind === 'bytes'
+          ? ctx.inputs['param:key'].bytes
+          : decodeKeyMaterial(fieldString(ctx.params, 'key', ''), fieldString(ctx.params, 'keyEncoding', 'hex'), 'AES 密钥');
+      let iv: Uint8Array | undefined;
+      if (mode !== 'ECB') {
+        if (dirRaw === 'encrypt' && fieldBool(ctx.params, 'randomIv', false) && !ctx.inputs['param:iv']) {
+          iv = randomBytes(mode === 'GCM' ? 12 : 16);
+        } else if (ctx.inputs['param:iv']?.kind === 'bytes') {
+          iv = ctx.inputs['param:iv'].bytes;
+        } else {
+          iv = hexToBytes(fieldString(ctx.params, 'iv', ''));
+        }
+      }
+      const out = dirRaw === 'encrypt' ? await aesEncrypt(data, key, mode, iv ?? new Uint8Array(0)) : await aesDecrypt(data, key, mode, iv ?? new Uint8Array(0));
+      const note = `AES-${key.length * 8}-${mode} ${dirRaw === 'encrypt' ? '加密' : '解密'}：${data.length} 字节 → ${out.length} 字节`;
       ctx.log(`${note} → ${bytesToHex(out, true, ' ')}`);
-      return { outputs: { out: bytesValue(out) }, notes: [note] };
+      return { outputs: { out: bytesValue(out), iv: iv ? bytesValue(iv) : undefined }, notes: [note] };
     },
   },
   {
@@ -153,12 +199,12 @@ export const cryptoNodes: NodeDefinition[] = [
     outputs: [{ id: 'out', label: '结果', type: 'bytes' }],
     fields: [
       { key: 'keyEncoding', label: '密钥编码', kind: 'select', options: KEY_ENCODING_OPTIONS },
-      { key: 'key', label: '密钥', kind: 'text', mono: true, placeholder: '例如：Key 或 00112233' },
+      { key: 'key', label: '密钥（默认文本，可连线）', kind: 'text', mono: true, connectable: true, placeholder: '例如：Key 或 00112233' },
     ],
     defaultParams: { keyEncoding: 'text', key: 'Key' },
     run(ctx: RunContext) {
       const data = getBytesInput(ctx.inputs, 'data');
-      const key = decodeKeyMaterial(fieldString(ctx.params, 'key', ''), fieldString(ctx.params, 'keyEncoding', 'text'), 'RC4 密钥');
+      const key = ctx.inputs['param:key']?.kind === 'bytes' ? ctx.inputs['param:key'].bytes : decodeKeyMaterial(fieldString(ctx.params, 'key', ''), fieldString(ctx.params, 'keyEncoding', 'text'), 'RC4 密钥');
       if (key.length === 0) throw new UserError('RC4 密钥不能为空');
       if (key.length > 256) throw new UserError('RC4 密钥长度不能超过 256 字节');
       const out = rc4(key, data);
@@ -206,7 +252,7 @@ export const cryptoNodes: NodeDefinition[] = [
     description: '计算 CRC-32（IEEE 802.3，反射多项式 0xEDB88320）或 Adler-32 校验和，输出数值与 8 位十六进制。',
     tags: ['crc32', 'adler32', '校验', 'checksum', 'crc'],
     icon: Sparkles,
-    inputs: [{ id: 'data', label: '数据', type: 'bytes' }],
+    inputs: [{ id: 'data', label: '数据（可多连拼接）', type: 'bytes', variadic: true }],
     outputs: [
       { id: 'value', label: '校验值（数值）', type: 'number' },
       { id: 'hex', label: '校验值 Hex', type: 'string' },
@@ -214,7 +260,7 @@ export const cryptoNodes: NodeDefinition[] = [
     fields: [{ key: 'algorithm', label: '算法', kind: 'select', options: selectOptions([['crc32', 'CRC32'], ['adler32', 'Adler32']]) }],
     defaultParams: { algorithm: 'crc32' },
     run(ctx: RunContext) {
-      const data = getBytesInput(ctx.inputs, 'data');
+      const data = concatBytes(...getBytesInputs(ctx.inputs, 'data', '数据'));
       const algo = fieldString(ctx.params, 'algorithm', 'crc32') === 'adler32' ? 'adler32' : 'crc32';
       const value = algo === 'crc32' ? crc32(data) : adler32(data);
       const hex = u32Hex(value);
@@ -233,29 +279,44 @@ export const cryptoNodes: NodeDefinition[] = [
     outputs: [
       { id: 'derived', label: '派生密钥字节', type: 'bytes' },
       { id: 'hex', label: '派生密钥 Hex', type: 'string' },
+      { id: 'salt', label: '使用的盐（字节）', type: 'bytes' },
     ],
     fields: [
-      { key: 'password', label: '口令 / 密码', kind: 'text', mono: true, placeholder: '例如：password' },
+      { key: 'password', label: '口令 / 密码', kind: 'text', mono: true, connectable: true, placeholder: '例如：password' },
+      { key: 'randomSalt', label: '自动生成 16 字节随机盐', kind: 'toggle' },
       { key: 'saltEncoding', label: '盐编码', kind: 'select', options: KEY_ENCODING_OPTIONS },
-      { key: 'salt', label: '盐（Salt）', kind: 'text', mono: true, placeholder: '例如：salt 或 00112233' },
+      { key: 'salt', label: '盐（Salt）', kind: 'text', mono: true, connectable: true, placeholder: '例如：salt 或 00112233' },
       { key: 'hash', label: 'PRF 哈希', kind: 'select', options: selectOptions([['SHA-256', 'HMAC-SHA-256'], ['SHA-1', 'HMAC-SHA-1']]) },
-      { key: 'iterations', label: '迭代次数', kind: 'number', min: 1, max: 10000000, hint: 'CTF 常见 1000 / 10000，现代应用建议 ≥ 600000（SHA-256）。' },
-      { key: 'length', label: '派生长度（字节）', kind: 'number', min: 1, max: 1024 },
+      { key: 'iterations', label: '迭代次数', kind: 'number', min: 1, max: 10000000, connectable: true, hint: 'CTF 常见 1000 / 10000，现代应用建议 ≥ 600000（SHA-256）。' },
+      { key: 'length', label: '派生长度（字节）', kind: 'number', min: 1, max: 1024, connectable: true },
     ],
-    defaultParams: { password: 'password', saltEncoding: 'hex', salt: '0011223344556677', hash: 'SHA-256', iterations: 100000, length: 32 },
+    defaultParams: { password: 'password', randomSalt: false, saltEncoding: 'hex', salt: '0011223344556677', hash: 'SHA-256', iterations: 100000, length: 32 },
     run: async (ctx: RunContext) => {
-      const password = utf8Encode(fieldString(ctx.params, 'password', ''));
-      const salt = decodeKeyMaterial(fieldString(ctx.params, 'salt', ''), fieldString(ctx.params, 'saltEncoding', 'hex'), 'PBKDF2 盐');
+      const password =
+        ctx.inputs['param:password']?.kind === 'bytes'
+          ? ctx.inputs['param:password'].bytes
+          : utf8Encode(fieldString(ctx.params, 'password', ''));
+      let salt: Uint8Array;
+      if (fieldBool(ctx.params, 'randomSalt', false) && !ctx.inputs['param:salt']) {
+        salt = randomBytes(16);
+      } else if (ctx.inputs['param:salt']?.kind === 'bytes') {
+        salt = ctx.inputs['param:salt'].bytes;
+      } else {
+        salt = decodeKeyMaterial(fieldString(ctx.params, 'salt', ''), fieldString(ctx.params, 'saltEncoding', 'hex'), 'PBKDF2 盐');
+      }
       const iterations = requireInt(ctx.params, 'iterations', '迭代次数');
       if (iterations < 1) throw new UserError('迭代次数必须为正整数');
       if (iterations > 10_000_000) throw new UserError('迭代次数过大（上限 1000 万），以免长时间阻塞页面');
+      if (iterations < 10000) {
+        ctx.log(`安全提示：PBKDF2 迭代次数仅 ${iterations} 次（建议生产环境 ≥ 100,000 次）`);
+      }
       const length = requireInt(ctx.params, 'length', '派生长度');
       if (length < 1 || length > 1024) throw new UserError('派生长度必须在 1..1024 字节之间');
       const hash = fieldString(ctx.params, 'hash', 'SHA-256') as ShaAlgorithm;
       const derived = await derivePbkdf2(password, salt, iterations, hash, length);
       const hex = bytesToHex(derived, false);
       ctx.log(`PBKDF2-${hash}（迭代 ${iterations} 次，盐 ${salt.length} 字节，输出 ${length} 字节） = ${hex}`);
-      return { outputs: { derived: bytesValue(derived), hex: stringValue(hex) }, notes: [`PBKDF2-${hash}：${hex}`] };
+      return { outputs: { derived: bytesValue(derived), hex: stringValue(hex), salt: bytesValue(salt) }, notes: [`PBKDF2-${hash}：${hex}`] };
     },
   },
 ];

@@ -83,17 +83,27 @@ export function Toolbar() {
   };
 
   const handleExportJSON = (stripKeys = false) => {
-    const { nodes, edges, variables, subflows } = collectRootForExport();
-    const json = workflowToJSON(nodes, edges, variables, subflows);
-    downloadText(json, `bitforge-workflow-${timestamp()}.json`, 'application/json;charset=utf-8');
-    notify('success', `已导出 JSON 工作流：${nodes.length} 个节点、${edges.length} 条连线、${variables.length} 个变量、${subflows.length} 个子工作流`);
+    try {
+      const { nodes, edges, variables, subflows } = collectRootForExport();
+      const json = workflowToJSON(nodes, edges, variables, subflows, { stripKeys });
+      downloadText(json, `bitforge-workflow-${timestamp()}.json`, 'application/json;charset=utf-8');
+      markSaved();
+      notify('success', `已导出 JSON 工作流${stripKeys ? '（已清空密钥）' : ''}：${nodes.length} 个节点、${edges.length} 条连线`);
+    } catch (e) {
+      notify('error', `导出失败：${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   const handleExportYAML = (stripKeys = false) => {
-    const { nodes, edges, variables, subflows } = collectRootForExport();
-    const yaml = workflowToYAML(nodes, edges, variables, subflows);
-    downloadText(yaml, `bitforge-workflow-${timestamp()}.yaml`, 'application/yaml;charset=utf-8');
-    notify('success', `已导出 YAML 工作流：${nodes.length} 个节点、${edges.length} 条连线、${variables.length} 个变量、${subflows.length} 个子工作流`);
+    try {
+      const { nodes, edges, variables, subflows } = collectRootForExport();
+      const yaml = workflowToYAML(nodes, edges, variables, subflows, { stripKeys });
+      downloadText(yaml, `bitforge-workflow-${timestamp()}.yaml`, 'application/yaml;charset=utf-8');
+      markSaved();
+      notify('success', `已导出 YAML 工作流${stripKeys ? '（已清空密钥）' : ''}：${nodes.length} 个节点、${edges.length} 条连线`);
+    } catch (e) {
+      notify('error', `导出失败：${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {

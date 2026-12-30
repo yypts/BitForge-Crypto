@@ -8,13 +8,12 @@ import {
   Hash,
   Percent,
   Replace,
-  Shuffle,
   WholeWord,
 } from 'lucide-react';
 import { Inflate, deflate, gzip } from 'pako';
 import type { NodeDefinition, RunContext } from './types';
 import { fieldBool, fieldNumber, fieldString, selectOptions } from './types';
-import type { Params, PortDef } from '../types';
+import type { PortDef } from '../types';
 import {
   UserError,
   base64ToBytes,
@@ -30,7 +29,7 @@ import {
   utf8Encode,
 } from '../lib/bytes';
 import { gbkDecode, gbkEncode } from '../lib/gbk';
-import { bytesValue, formatNumber, getBytesInput, getStringInput, numberValue, packNumberToBytes, stringValue, valueToBigInt } from '../lib/values';
+import { bytesValue, getBytesInput, getStringInput, numberValue, packNumberToBytes, stringValue, valueToBigInt } from '../lib/values';
 
 /* ------------------------- 动态端口辅助 ------------------------- */
 
@@ -360,7 +359,7 @@ export const encodingNodes: NodeDefinition[] = [
       },
     ],
     defaultParams: { mode: 'gbk-encode' },
-    run(ctx: RunContext) {
+    async run(ctx: RunContext) {
       const mode = fieldString(ctx.params, 'mode', 'utf8-encode');
       switch (mode) {
         case 'utf8-encode': {
@@ -377,26 +376,26 @@ export const encodingNodes: NodeDefinition[] = [
         }
         case 'gbk-encode': {
           const text = getStringInput(ctx.inputs, 'in', '文本');
-          const bytes = gbkEncode(text);
+          const bytes = await gbkEncode(text);
           ctx.log(`文本 → GBK：${bytes.length} 字节（${bytesToHex(bytes, true, ' ')}）`);
           return { outputs: { out: bytesValue(bytes) }, notes: [`GBK 共 ${bytes.length} 字节`] };
         }
         case 'gbk-decode': {
           const bytes = getBytesInput(ctx.inputs, 'in', '字节');
-          const text = gbkDecode(bytes);
+          const text = await gbkDecode(bytes);
           ctx.log(`GBK → 文本：${JSON.stringify(text)}`);
           return { outputs: { out: stringValue(text) }, notes: [`解码结果：${JSON.stringify(text)}`] };
         }
         case 'utf8-to-gbk': {
           const bytes = getBytesInput(ctx.inputs, 'in', '字节');
           const text = utf8Decode(bytes, true);
-          const out = gbkEncode(text);
+          const out = await gbkEncode(text);
           ctx.log(`UTF-8 → GBK 转码：${text.length} 个字符，${bytes.length} 字节 → ${out.length} 字节（${bytesToHex(out, true, ' ')}）`);
           return { outputs: { out: bytesValue(out) }, notes: [`转码结果：${bytesToHex(out, true, ' ')}`] };
         }
         case 'gbk-to-utf8': {
           const bytes = getBytesInput(ctx.inputs, 'in', '字节');
-          const text = gbkDecode(bytes);
+          const text = await gbkDecode(bytes);
           const out = utf8Encode(text);
           ctx.log(`GBK → UTF-8 转码：${text.length} 个字符，${bytes.length} 字节 → ${out.length} 字节（${bytesToHex(out, true, ' ')}）`);
           return { outputs: { out: bytesValue(out) }, notes: [`转码结果：${bytesToHex(out, true, ' ')}`] };
